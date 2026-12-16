@@ -87,7 +87,7 @@ func (a Account) validate() error {
 	return nil
 }
 func accountPath() string {
-	return filepath.Join(os.Getenv("LOCALAPPDATA"), "HuabioUploader", "account.dat")
+	return filepath.Join(dataDirectory(), "account.dat")
 }
 func (a Account) temporaryConfig() (string, func(), error) {
 	if err := a.validate(); err != nil {

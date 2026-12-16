@@ -8,4 +8,4 @@ GitHub Pages 的 Source 需一次性切换为 GitHub Actions。发布任务在 R
 
 测试或签名失败时不会切换最新 Pages 清单。由于发布涉及 GitHub Release、Git 提交和 Pages 三个独立操作，Release 成功而 Pages 失败时可能暂时只在 Releases 可见，应检查失败日志后重跑，不要更改或重新生成签名私钥。发布步骤不回滚既有更新源。
 
-为兼容现有 1.2.0/1.3.0，签名消息和更新别名继续使用 HuabioUploader，完整安装包及界面使用 Oss Uploader。用户配置目录沿用旧名，避免丢失 AK、任务和断点。
+为兼容现有 1.2.0/1.3.0，签名消息和更新别名继续使用 HuabioUploader，完整安装包及界面使用 Oss Uploader。用户数据目录使用 OssUploader，首次运行会自动迁移旧 HuabioUploader 目录并保留 AK、任务和断点。

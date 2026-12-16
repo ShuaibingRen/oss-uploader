@@ -90,5 +90,5 @@ func installHTTPSClient(ctx context.Context, raw, dir, key string, input *http.C
 	if err = save(activePath(dir), doc); err != nil {
 		return "", err
 	}
-	return "已安装 " + r.Version + "，重新打开 HuabioUploader.exe 后生效。", nil
+	return "已安装 " + r.Version + "，重新打开原启动程序后生效。", nil
 }

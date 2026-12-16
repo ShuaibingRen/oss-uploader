@@ -586,7 +586,7 @@ func main() {
 		prompt("无法定位本机程序或用户数据目录", 48)
 		return
 	}
-	base = filepath.Join(os.Getenv("LOCALAPPDATA"), "HuabioUploader", "tasks")
+	base = filepath.Join(dataDirectory(), "tasks")
 	installDir = filepath.Dir(exePath)
 	exe = filepath.Join(installDir, "ossutil.exe")
 	if strings.EqualFold(filepath.Base(exePath), "HuabioUploader.exe") || strings.EqualFold(filepath.Base(exePath), "OssUploader.exe") {
@@ -604,6 +604,10 @@ func main() {
 	mutex, _, e := kernel.NewProc("CreateMutexW").Call(0, 1, uintptr(unsafe.Pointer(wide("Local\\HuabioUploader-v1"))))
 	if mutex == 0 || e == syscall.Errno(183) {
 		prompt("请使用已打开的上传窗口", 64)
+		return
+	}
+	if err := migrateDataDirectory(os.Getenv("LOCALAPPDATA")); err != nil {
+		prompt("无法迁移到 OssUploader 数据目录。原文件已保留。\n"+err.Error(), 48)
 		return
 	}
 	if err := migrateLegacyLog(base, installDir); err != nil {
@@ -633,7 +637,7 @@ func main() {
 		Instance, Icon, Cursor, Background uintptr
 		Menu, Name                         *uint16
 	}{
-		Proc: syscall.NewCallback(windowProc), Instance: instance, Cursor: call("LoadCursorW", 0, 32512), Background: 16, Name: wide("HuabioUploader"),
+		Proc: syscall.NewCallback(windowProc), Instance: instance, Cursor: call("LoadCursorW", 0, 32512), Background: 16, Name: wide("OssUploader"),
 	}
 	if call("RegisterClassW", uintptr(unsafe.Pointer(&cls))) == 0 {
 		prompt("窗口类注册失败", 48)
