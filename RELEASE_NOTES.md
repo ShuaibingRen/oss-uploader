@@ -1,9 +1,7 @@
-Software updates now use the built-in default HTTPS directory:
+Upload tasks now enable native ossutil info logging by default for both bundled engines. The account dialog adds an info/debug selector, effective when starting or resuming the next operation. Existing accounts default to info. Task storage and multipart checkpoints retain their existing locations.
 
-https://shuaibingren.github.io/oss-uploader/updates/
+Upload logs now creates a diagnostic ZIP containing the selected task's GUI events, native ossutil logs, stdout/stderr, command results and error reports. It uploads within the existing authorized prefix at log/<task-id>/<timestamp>.zip, using the current upload permission. Credentials, tokens, authorization headers and signatures are redacted before upload. File names, paths, error codes and RequestId are retained for troubleshooting. Source data, configuration files and checkpoints are excluded.
 
-New installations and existing accounts with an empty update address can click Check for updates without manually entering a URL. The account dialog displays the default address. Saved custom HTTPS update directories keep priority, and clearing the field restores the default.
+Use the Local logs button to open the log directory. Native debug logs can contain authentication information, so use Upload logs to share the redacted bundle. Logs from before this update cannot be recreated. Reproduce the failure after enabling debug to capture detailed information.
 
-Checking for software updates also works before configuring an OSS account. Signature and SHA-256 verification remain enabled. Account credentials, upload tasks and checkpoints keep their existing locations.
-
-Clients older than this release that have never configured any update URL need a one-time installation of the complete package, since their old updater has no default URL. Clients with the existing update address already configured can upgrade normally.
+Validated with both official ossutil engines at info/debug levels, checkpoint resume with native logging, and a simulated AccessDenied upload followed by diagnostic ZIP upload. The built-in update address continues to work without manual configuration.

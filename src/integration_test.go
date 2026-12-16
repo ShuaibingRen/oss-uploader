@@ -26,16 +26,17 @@ import (
 // Loopback-only fixture. Simulate successful PUTs followed by loss or corruption.
 type fixture struct {
 	sync.Mutex
-	items       map[string][]byte
-	owner       string
-	dataHeads   int
-	puts        map[string]int
-	parts       map[int][]byte
-	counts      map[int]int
-	stop        context.CancelFunc
-	failQuery   bool
-	putListOnly bool
-	denied      int
+	items           map[string][]byte
+	owner           string
+	dataHeads       int
+	puts            map[string]int
+	parts           map[int][]byte
+	counts          map[int]int
+	stop            context.CancelFunc
+	failQuery       bool
+	putListOnly     bool
+	failDataUploads bool
+	denied          int
 }
 
 func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +44,12 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.Unlock()
 	key := strings.TrimPrefix(r.URL.Path, "/"+bucket+"/")
 	q := r.URL.Query()
+	w.Header().Set("x-oss-request-id", "mock-request-diagnostics")
+	if s.failDataUploads && r.Method == "PUT" && strings.HasSuffix(key, ".vsi") {
+		w.WriteHeader(403)
+		fmt.Fprint(w, "<Error><Code>AccessDenied</Code><Message>Denied upload</Message><RequestId>mock-request-diagnostics</RequestId></Error>")
+		return
+	}
 	if r.Method == "GET" && key == "" {
 		if s.failQuery {
 			http.Error(w, "AccessDenied", 403)

@@ -6,6 +6,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -16,10 +18,12 @@ type Runner interface {
 	Run(context.Context, ...string) ([]byte, error)
 }
 type CLI struct {
-	Path      string
-	Flags     []string
-	Show      Status
-	Configure func(*exec.Cmd)
+	Path             string
+	Flags            []string
+	Show             Status
+	Configure        func(*exec.Cmd)
+	LogDir, LogLevel string
+	NativeV1         bool
 }
 
 var progressPattern = regexp.MustCompile(`[0-9.]+%[^\r\n\x1b]{0,100}`)
@@ -40,24 +44,45 @@ func (p *progressWriter) Write(buf []byte) (int, error) {
 	return len(buf), nil
 }
 func (c CLI) Run(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, c.Path, append(args, c.Flags...)...)
+	if len(args) == 0 {
+		return nil, fmt.Errorf("缺少 ossutil 操作")
+	}
+	trace, arguments, dir, err := c.trace(args)
+	if err != nil {
+		return nil, traceError(err)
+	}
+	cmd := exec.CommandContext(ctx, c.Path, append(arguments, c.Flags...)...)
 	if c.Configure != nil {
 		c.Configure(cmd)
 	}
-	var out, diag bytes.Buffer
-	if args[0] == "cp" {
-		cmd.Stdout = &progressWriter{show: c.Show}
-	} else {
-		cmd.Stdout = &out
+	if dir != "" {
+		cmd.Dir = dir
 	}
-	cmd.Stderr = &diag
-	err := cmd.Run()
+	var out bytes.Buffer
+	var recent, diag recentOutput
+	var stdout io.Writer = &out
+	if args[0] == "cp" {
+		stdout = io.MultiWriter(&progressWriter{show: c.Show}, &recent)
+	}
+	var stdoutFile, stderrFile *os.File
+	if trace != nil {
+		stdoutFile = trace.stdout
+		stderrFile = trace.stderr
+	}
+	cmd.Stdout = traceWriter(stdoutFile, stdout)
+	cmd.Stderr = traceWriter(stderrFile, &diag)
+	err = cmd.Run()
+	if logErr := trace.finish(err); logErr != nil {
+		return nil, traceError(logErr)
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		// Do not copy raw CLI diagnostics (which can contain signed URLs) into the UI.
 		code := codePattern.FindString(diag.String())
+		if code == "" {
+			code = codePattern.FindString(recent.String())
+		}
 		if code == "" {
 			code = codePattern.FindString(out.String())
 		}

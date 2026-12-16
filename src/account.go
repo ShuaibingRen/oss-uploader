@@ -10,9 +10,11 @@ import (
 	"strings"
 )
 
-type Account struct{ AccessKeyID, Secret, Token, Region, Endpoint, UpdateURL, Bucket, Prefix string }
+type Account struct{ AccessKeyID, Secret, Token, Region, Endpoint, UpdateURL, Bucket, Prefix, LogLevel string }
 
 const defaultUpdateURL = "https://shuaibingren.github.io/oss-uploader/updates/"
+
+func (a Account) loggingLevel() string { return logLevel(a.LogLevel) }
 
 func (a Account) updateSource() string {
 	if strings.TrimSpace(a.UpdateURL) == "" {
@@ -59,6 +61,9 @@ func (a Account) rootPrefix() string {
 	return root
 }
 func (a Account) validate() error {
+	if a.LogLevel != "" && a.LogLevel != "info" && a.LogLevel != "debug" {
+		return errors.New("日志级别仅支持 info 或 debug")
+	}
 	if err := validDestination(a.bucketName(), a.rootPrefix()); err != nil {
 		return err
 	}

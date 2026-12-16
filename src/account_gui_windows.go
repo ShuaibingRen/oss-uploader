@@ -11,6 +11,7 @@ import (
 
 var accountWindow uintptr
 var accountFields [8]uintptr
+var accountLogLevel uintptr
 
 func accountControl(class, text string, style uintptr, x, y, w, h, id int) uintptr {
 	return call("CreateWindowExW", 0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(text))), style|0x50000000, uintptr(x), uintptr(y), uintptr(w), uintptr(h), accountWindow, uintptr(id), instance, 0)
@@ -25,6 +26,10 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 		}
 		if id == 1 || id == 3 {
 			a := Account{AccessKeyID: get(accountFields[0]), Secret: get(accountFields[1]), Token: get(accountFields[2]), Region: get(accountFields[3]), Endpoint: get(accountFields[4]), Bucket: get(accountFields[5]), Prefix: get(accountFields[6]), UpdateURL: get(accountFields[7])}
+			a.LogLevel = "info"
+			if send(accountLogLevel, 0x147, 0, 0) == 1 {
+				a.LogLevel = "debug"
+			}
 			if err := saveAccount(a); err != nil {
 				prompt(err.Error(), 48)
 				return 0
@@ -83,7 +88,7 @@ func showAccount() {
 		Menu, Name                         *uint16
 	}{Proc: syscall.NewCallback(accountProc), Instance: instance, Cursor: call("LoadCursorW", 0, 32512), Background: 16, Name: wide("HuabioAccount")}
 	call("RegisterClassW", uintptr(unsafe.Pointer(&cls)))
-	accountWindow = call("CreateWindowExW", 1, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(wide("Oss Uploader 账号配置"))), 0xca0000, 0x80000000, 0x80000000, 718, 548, win, 0, instance, 0)
+	accountWindow = call("CreateWindowExW", 1, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(wide("Oss Uploader 账号配置"))), 0xca0000, 0x80000000, 0x80000000, 718, 598, win, 0, instance, 0)
 	if accountWindow == 0 {
 		prompt("无法打开配置窗口", 48)
 		return
@@ -106,11 +111,23 @@ func showAccount() {
 		send(accountFields[i], 0x30, font, 1)
 		send(accountFields[i], 0xc5, 1023, 0)
 	}
-	h := accountControl("STATIC", "Secret 加密保存在本机。更新目录留空时使用默认地址。", 0, 20, 397, 650, 30, 0)
+	h := accountControl("STATIC", "ossutil 日志级别", 0, 20, 389, 185, 28, 0)
+	send(h, 0x30, font, 1)
+	accountLogLevel = accountControl("COMBOBOX", "", 0x210003, 210, 385, 465, 120, 30)
+	send(accountLogLevel, 0x30, font, 1)
+	for _, value := range []string{"info（默认）", "debug（详细 HTTP 日志）"} {
+		send(accountLogLevel, 0x143, 0, uintptr(unsafe.Pointer(wide(value))))
+	}
+	selected := uintptr(0)
+	if a.loggingLevel() == "debug" {
+		selected = 1
+	}
+	send(accountLogLevel, 0x14e, selected, 0)
+	h = accountControl("STATIC", "上传诊断包保留文件路径，凭证和签名会脱敏。", 0, 20, 437, 650, 30, 0)
 	send(h, 0x30, font, 1)
 	for i, label := range []string{"保存", "保存并测试", "取消"} {
 		ids := []int{1, 3, 2}
-		h := accountControl("BUTTON", label, 0x10000, 290+i*130, 450, 120, 36, ids[i])
+		h := accountControl("BUTTON", label, 0x10000, 290+i*130, 493, 120, 36, ids[i])
 		send(h, 0x30, font, 1)
 	}
 	enable(win, false)

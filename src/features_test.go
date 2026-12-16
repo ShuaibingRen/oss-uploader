@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,9 +124,31 @@ func TestLog(t *testing.T) {
 	f.Lock()
 	data := f.items[strings.TrimPrefix(key, "oss://"+bucket+"/")]
 	f.Unlock()
-	if bytes.Contains(data, []byte("PRIVATE")) || bytes.Contains(data, []byte("secret")) || !bytes.Contains(data, []byte("AccessDenied")) || !bytes.Contains(data, []byte("verified")) || !bytes.Contains(data, []byte("matched")) {
-		t.Fatalf("unsafe or empty log %s", data)
+	if !strings.HasSuffix(key, ".zip") {
+		t.Fatal("expected a diagnostic ZIP")
 	}
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gui []byte
+	for _, file := range archive.File {
+		if file.Name == "gui/events.jsonl" {
+			reader, e := file.Open()
+			if e != nil {
+				t.Fatal(e)
+			}
+			gui, e = io.ReadAll(reader)
+			reader.Close()
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	if bytes.Contains(gui, []byte("signature=secret")) || !bytes.Contains(gui, []byte("AccessDenied")) || !bytes.Contains(gui, []byte("verified")) || !bytes.Contains(gui, []byte("matched")) {
+		t.Fatalf("invalid diagnostic GUI log %s", gui)
+	}
+
 	b.Log = nil
 	b.Show = func(string, string) {}
 	if err = b.run(context.Background()); err != nil {

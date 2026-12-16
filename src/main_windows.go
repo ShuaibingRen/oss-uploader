@@ -242,7 +242,7 @@ func display() {
 	buttons()
 }
 func checkedCLI(profileName string, show Status) (CLI, error) {
-	c := CLI{Path: exe, Show: show, Configure: func(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }}
+	c := CLI{Path: exe, Show: show, LogLevel: "info", Configure: func(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }}
 	if _, err := verifiedBinary(exe, cliDigest); err != nil {
 		return c, fmt.Errorf("请解压完整软件包，确保同目录有官方 ossutil.exe 2.4.1  %w", err)
 	}
@@ -272,6 +272,7 @@ func operationCLI(profileName string, show Status) (CLI, func(), error) {
 	if e != nil {
 		return c, cleanup, e
 	}
+	c.LogLevel = a.loggingLevel()
 	path, cleanup, e := a.temporaryConfig()
 	if e != nil {
 		return c, cleanup, e
@@ -291,6 +292,7 @@ func worker(ctx context.Context, t Task) {
 	show("检查 ossutil", "核对安装包内的 ossutil 2.4.1")
 	c, cleanup, cliErr := operationCLI(t.Profile, show)
 	defer cleanup()
+	c.LogDir = ossutilLogDir(base, t.ID)
 	b.CLI = c
 	err = cliErr
 	if err == nil {
@@ -315,6 +317,7 @@ func worker(ctx context.Context, t Task) {
 			} else if _, err = verifiedBinary(v1, v1Digest); err == nil {
 				c := b.CLI.(CLI)
 				c.Path = v1
+				c.NativeV1 = true
 				c.Flags = nil
 				if region != "" {
 					c.Flags = []string{"--region", region, "--sign-version", "v4"}
@@ -359,6 +362,7 @@ func utility(ctx context.Context, id uintptr, t Task) {
 		defer cleanup()
 		err = e
 		if err == nil {
+			c.LogDir = ossutilLogDir(base, t.ID)
 			result, err = sendLog(ctx, c, base, t.ID, t)
 		}
 	} else {
@@ -490,7 +494,7 @@ func action(id, notify uintptr) {
 				prompt("此任务尚无日志", 64)
 				return
 			}
-			set(phase, "正在上传脱敏日志")
+			set(phase, "正在打包并上传诊断日志")
 			set(detail, current.ID)
 		} else {
 			if prompt("从 HTTPS 更新源检查并安装通过签名校验的新版本？更新将在下次打开时启用，原程序保留。", 0x124) != 6 {

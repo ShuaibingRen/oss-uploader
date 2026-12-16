@@ -12,4 +12,10 @@
 
 账号配置的新任务默认使用 ossutil 1.7.19，-j 5、--parallel=8、--disable-crc64。运行时使用临时配置，结束后删除。再次打开时可在历史任务继续，旧命令的分片断点未自动导入。
 
-本机日志在用户数据目录的 logs/。“上传日志”仅写入当前任务目标前缀下的 log/，不需要扩大权限。凭证不写入任务和日志。
+上传任务默认开启 ossutil 的 info 原生日志。点击“账号配置 / AK”，将“ossutil 日志级别”改为 debug 并保存，可在下一次开始或继续任务时记录详细 HTTP 日志。排查结束后可切回 info，debug 日志占用空间较多。旧账号升级后自动使用 info，已有任务和分片断点保留。
+
+点击“本机日志”可打开 %LOCALAPPDATA%\HuabioUploader\logs\。GUI 事件在 <任务ID>.jsonl，ossutil 日志在 <任务ID>\ossutil\，每次命令分别保存 ossutil.log、stdout.log、stderr.log 和 command.json。原生 debug 日志可能含鉴权信息，本机原始日志请勿直接外发。
+
+点击“上传日志”会将所选任务的 GUI 日志、ossutil 原生日志、标准输出、错误输出及 tasks\<任务ID>\reports\ 中的错误报告打成 ZIP，上传到 oss://<Bucket>/<授权前缀>log/<任务ID>/<时间>.zip。例如 huabio/ 的日志仍在 huabio/log/ 内，只需现有上传权限。上传前遮蔽 AK、Token、Authorization 和签名，保留文件名、路径、错误码和 RequestId 用于排障。配置文件、实验数据和分片断点不打包，临时 ZIP 在上传结束后删除。本次日志上传命令自身的日志会包含在下一次诊断包中。
+
+升级前未生成的 ossutil 日志无法补回，旧任务仍可上传已有 GUI 日志。开启 debug 后需再次开始或继续任务，才能记录新的失败详情。
