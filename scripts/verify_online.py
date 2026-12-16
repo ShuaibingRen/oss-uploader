@@ -1,6 +1,6 @@
 """Verify the real Pages endpoint after deployment, including the old-client alias."""
 from pathlib import Path
-import hashlib,json,subprocess,sys,tempfile,time,urllib.request
+import hashlib,json,subprocess,sys,tempfile,time,urllib.request,os
 root=Path(__file__).resolve().parents[1]
 base=sys.argv[1].rstrip('/')+'/updates/'
 expected=sys.argv[2]
@@ -26,3 +26,8 @@ with tempfile.TemporaryDirectory() as directory:
  (p/'public.pem').write_text('-----BEGIN PUBLIC KEY-----\n'+base64.b64encode(der).decode()+'\n-----END PUBLIC KEY-----\n')
  subprocess.run(['openssl','pkeyutl','-verify','-rawin','-pubin','-inkey',str(p/'public.pem'),'-in',str(p/'message'),'-sigfile',str(p/'signature')],check=True)
 print('Live Pages update and legacy-client compatibility verified for '+expected)
+
+env=os.environ.copy()
+env.update(OSS_UPLOADER_LIVE_UPDATE_URL=base,OSS_UPLOADER_LIVE_VERSION=expected,GOFLAGS='-buildvcs=false')
+subprocess.run(['go','test','-count=1','-v','-run','^TestLiveHTTPSUpdate$','-timeout','180s','.'],cwd=root/'src',env=env,check=True)
+print('Actual Go updater installed and verified live version '+expected)

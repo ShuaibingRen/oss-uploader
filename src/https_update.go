@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,9 +21,15 @@ func updateURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 func installHTTPS(ctx context.Context, raw, dir, key string) (string, error) {
-	return installHTTPSClient(ctx, raw, dir, key, &http.Client{Timeout: 90 * time.Second})
+	return installHTTPSProgress(ctx, raw, dir, key, nil)
+}
+func installHTTPSProgress(ctx context.Context, raw, dir, key string, show Status) (string, error) {
+	return installHTTPSUsing(ctx, raw, dir, key, &http.Client{Timeout: 10 * time.Minute}, show)
 }
 func installHTTPSClient(ctx context.Context, raw, dir, key string, input *http.Client) (string, error) {
+	return installHTTPSUsing(ctx, raw, dir, key, input, nil)
+}
+func installHTTPSUsing(ctx context.Context, raw, dir, key string, input *http.Client, show Status) (string, error) {
 	base, err := updateURL(raw)
 	if err != nil {
 		return "", err
@@ -34,29 +41,50 @@ func installHTTPSClient(ctx context.Context, raw, dir, key string, input *http.C
 		}
 		return nil
 	}
-	fetch := func(name string, limit int64) ([]byte, error) {
-		target := base.ResolveReference(&url.URL{Path: name})
-		req, err := http.NewRequestWithContext(ctx, "GET", target.String(), nil)
-		if err != nil {
-			return nil, err
+	var doc []byte
+	for attempt := 0; attempt < updateAttempts; attempt++ {
+		if attempt > 0 {
+			if err = waitUpdateRetry(ctx, attempt, show); err != nil {
+				return "", err
+			}
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, errors.New("无法连接 HTTPS 更新源")
+		fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		req, e := http.NewRequestWithContext(fetchCtx, "GET", base.ResolveReference(&url.URL{Path: "latest.json"}).String(), nil)
+		if e != nil {
+			cancel()
+			return "", e
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return nil, errors.New("更新文件未发布或无法访问")
+		req.Header.Set("Cache-Control", "no-cache")
+		response, e := client.Do(req)
+		if e != nil {
+			err = updateNetworkError(ctx, e)
+			cancel()
+			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		if err != nil || int64(len(data)) > limit {
-			return nil, errors.New("更新文件下载失败或过大")
+		if response.StatusCode != 200 {
+			err = updateHTTPError(response.StatusCode)
+			response.Body.Close()
+			cancel()
+			if !retryUpdateStatus(response.StatusCode) {
+				return "", err
+			}
+			continue
 		}
-		return data, nil
+		doc, e = io.ReadAll(io.LimitReader(response.Body, 16385))
+		response.Body.Close()
+		cancel()
+		if e != nil {
+			err = updateNetworkError(ctx, e)
+			continue
+		}
+		if len(doc) > 16384 {
+			return "", errors.New("更新清单超过 16 KiB 安全上限")
+		}
+		err = nil
+		break
 	}
-	doc, err := fetch("latest.json", 16384)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("读取更新清单失败: %w", err)
 	}
 	r, err := parseRelease(doc, key)
 	if err != nil {
@@ -65,18 +93,19 @@ func installHTTPSClient(ctx context.Context, raw, dir, key string, input *http.C
 	if !r.newer() {
 		return "当前已是最新版本 " + appVersion, nil
 	}
-	data, err := fetch(r.name(), 32<<20)
+	// Keep the temporary file on the destination volume for atomic rename.
+	temporary, err := os.CreateTemp(dir, "OssUploader-update-*.download")
 	if err != nil {
+		return "", fmt.Errorf("无法在软件目录创建更新文件，请检查写入权限: %w", err)
+	}
+	path := temporary.Name()
+	temporary.Close()
+	defer os.Remove(path)
+	if err = downloadUpdate(ctx, &client, base.ResolveReference(&url.URL{Path: r.name()}).String(), path, show); err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp("", "HuabioHTTPS-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmp)
-	path := filepath.Join(tmp, r.name())
-	if err = save(path, data); err != nil {
-		return "", err
+	if show != nil {
+		show("校验更新签名与 SHA-256", r.Version)
 	}
 	if _, err = verifiedBinary(path, r.SHA256); err != nil {
 		return "", err
@@ -84,7 +113,7 @@ func installHTTPSClient(ctx context.Context, raw, dir, key string, input *http.C
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
-	if err = save(filepath.Join(dir, r.name()), data); err != nil {
+	if err = os.Rename(path, filepath.Join(dir, r.name())); err != nil {
 		return "", err
 	}
 	if err = save(activePath(dir), doc); err != nil {

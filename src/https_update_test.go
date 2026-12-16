@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -54,4 +55,27 @@ func TestHTTPSUpdate(t *testing.T) {
 	if _, err = updateURL("https://user:password@example.org/"); err == nil {
 		t.Fatal("embedded password")
 	}
+}
+
+// The publish workflow exercises the actual Go updater against live Pages,
+// after checking both public aliases and the signed manifest independently.
+func TestLiveHTTPSUpdate(t *testing.T) {
+	source := os.Getenv("OSS_UPLOADER_LIVE_UPDATE_URL")
+	if source == "" {
+		t.Skip("live Pages verification runs after deployment")
+	}
+	dir := t.TempDir()
+	result, err := installHTTPS(context.Background(), source, dir, publicHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := selectedVersion(dir, publicHex)
+	if err != nil || next == "" {
+		t.Fatal("live updater did not install a verified binary", err, result)
+	}
+	expected := os.Getenv("OSS_UPLOADER_LIVE_VERSION")
+	if expected != "" && !strings.HasSuffix(next, "HuabioUploader-"+expected+".exe") {
+		t.Fatal("unexpected installed version", next)
+	}
+	t.Log(result)
 }

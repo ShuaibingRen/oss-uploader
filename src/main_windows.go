@@ -372,7 +372,7 @@ func utility(ctx context.Context, id uintptr, t Task) {
 		source, sourceErr := resolveUpdateSource(a, e)
 		err = sourceErr
 		if err == nil {
-			result, err = installHTTPS(ctx, source, installDir, publicHex)
+			result, err = installHTTPSProgress(ctx, source, installDir, publicHex, func(phase, detail string) { events <- update{phase, detail, false} })
 		}
 	}
 	if err != nil {
