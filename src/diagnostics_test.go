@@ -171,7 +171,7 @@ func TestLoggedCheckpointV1(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.Lock()
-	f.stop = cancel
+	f.stop = cancelAfterSavedCheckpoint(t, b, cancel)
 	f.Unlock()
 	if err := b.run(ctx); err != context.Canceled {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ func TestPutListCheckpoint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	f.Lock()
-	f.stop = cancel
+	f.stop = cancelAfterSavedCheckpoint(t, b, cancel)
 	f.putListOnly = true
 	f.Unlock()
 	if err := b.run(ctx); err != context.Canceled {
