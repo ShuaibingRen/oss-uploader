@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,6 +26,9 @@ type commandTrace struct {
 	stdout, stderr           *os.File
 	start                    time.Time
 	operation, engine, level string
+	stop                     context.CancelFunc
+	done                     chan struct{}
+	unpin                    func()
 }
 
 func (c CLI) trace(args []string) (*commandTrace, []string, string, error) {
@@ -39,11 +43,11 @@ func (c CLI) trace(args []string) (*commandTrace, []string, string, error) {
 		return nil, nil, "", err
 	}
 	t := &commandTrace{folder: folder, start: time.Now().UTC(), operation: args[0], engine: "2.4.1", level: logLevel(c.LogLevel)}
-	t.stdout, err = os.OpenFile(filepath.Join(folder, "stdout.log"), os.O_CREATE|os.O_WRONLY, 0600)
+	t.stdout, err = os.OpenFile(filepath.Join(folder, "stdout.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	t.stderr, err = os.OpenFile(filepath.Join(folder, "stderr.log"), os.O_CREATE|os.O_WRONLY, 0600)
+	t.stderr, err = os.OpenFile(filepath.Join(folder, "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		t.stdout.Close()
 		return nil, nil, "", err
@@ -58,13 +62,33 @@ func (c CLI) trace(args []string) (*commandTrace, []string, string, error) {
 	} else {
 		args = append(append([]string(nil), args...), "--loglevel", t.level, "--log-file", filepath.Join(folder, "ossutil.log"))
 	}
+	t.unpin = pinLogs(folder)
+	ctx, stop := context.WithCancel(context.Background())
+	t.stop, t.done = stop, make(chan struct{})
+	go func() {
+		defer close(t.done)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				t.rotate()
+			}
+		}
+	}()
 	return t, args, dir, nil
 }
 func (t *commandTrace) finish(runErr error) error {
 	if t == nil {
 		return nil
 	}
+	defer t.unpin()
+	t.stop()
+	<-t.done
 	a, b := t.stdout.Close(), t.stderr.Close()
+	t.rotate()
 	result := "success"
 	if runErr != nil {
 		result = "failed"
@@ -140,4 +164,12 @@ func traceError(err error) error {
 		return nil
 	}
 	return fmt.Errorf("无法写入 ossutil 日志 %w", err)
+}
+
+func (t *commandTrace) rotate() {
+	for _, name := range []string{"ossutil.log", "stdout.log", "stderr.log"} {
+		if err := rotateLog(filepath.Join(t.folder, name), logFileLimit); err != nil {
+			fmt.Fprintln(os.Stderr, "日志轮转:", err)
+		}
+	}
 }

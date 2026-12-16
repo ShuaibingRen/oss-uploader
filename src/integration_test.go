@@ -36,6 +36,7 @@ type fixture struct {
 	failQuery       bool
 	putListOnly     bool
 	failDataUploads bool
+	logHook         func()
 	denied          int
 }
 
@@ -140,6 +141,10 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if q.Has("partNumber") {
 		n, _ := strconv.Atoi(q.Get("partNumber"))
 		s.counts[n]++
+		if n == 2 && s.logHook != nil {
+			s.logHook()
+			s.logHook = nil
+		}
 		if n == 2 && s.stop != nil {
 			s.stop()
 			s.stop = nil

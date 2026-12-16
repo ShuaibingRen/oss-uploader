@@ -107,6 +107,7 @@ func TestNativeOssutilLogging(t *testing.T) {
 					t.Fatal(err)
 				}
 				var natives, stdout, commands int
+				var engineLogs int
 				if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 					if err != nil {
 						return err
@@ -123,6 +124,11 @@ func TestNativeOssutilLogging(t *testing.T) {
 					}
 					if filepath.Base(path) == "command.json" {
 						commands++
+						if bytes.Contains(data, []byte(engine)) {
+							if native, e := os.ReadFile(filepath.Join(filepath.Dir(path), "ossutil.log")); e == nil && len(native) > 0 {
+								engineLogs++
+							}
+						}
 						if !bytes.Contains(data, []byte(level)) {
 							t.Error("wrong log level")
 						}
@@ -137,7 +143,7 @@ func TestNativeOssutilLogging(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if natives == 0 || stdout == 0 || commands == 0 {
+				if natives == 0 || stdout == 0 || commands == 0 || engineLogs == 0 {
 					t.Fatalf("missing logs %d %d %d", natives, stdout, commands)
 				}
 			})
@@ -243,5 +249,60 @@ func TestFailedUploadDiagnosticZip(t *testing.T) {
 	}
 	if bytes.Contains(all, []byte("Authorization: OSS")) {
 		t.Fatal("authorization was not redacted")
+	}
+}
+
+// Exercise copy/truncate with the actual native logger still holding its file.
+func TestNativeLogRotationDuringUpload(t *testing.T) {
+	for _, engine := range []string{"1.7.19", "2.4.1"} {
+		t.Run(engine, func(t *testing.T) {
+			b, f := setup(t, map[string][]byte{"video.ets": bytes.Repeat([]byte("test"), 1<<20)})
+			root := filepath.Join(t.TempDir(), "logs")
+			c := b.CLI.(CLI)
+			c.LogDir = root
+			c.LogLevel = "debug"
+			b.CLI = smallParts{c}
+			if engine == "1.7.19" {
+				b.CLI = c
+				testV1Engine(t, b)
+				v := b.V1.(CLI)
+				v.LogDir = root
+				v.LogLevel = "debug"
+				v.NativeV1 = true
+				b.V1 = smallV1Parts{v}
+			}
+			var rotated string
+			var rotateErr error
+			f.Lock()
+			f.logHook = func() {
+				rotateErr = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					if d.Name() == "ossutil.log" {
+						if err := rotateLog(path, 64); err != nil {
+							return err
+						}
+						if _, err := os.Stat(path + ".1"); err == nil {
+							rotated = path
+						}
+					}
+					return nil
+				})
+			}
+			f.Unlock()
+			if err := b.run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			f.Lock()
+			defer f.Unlock()
+			if rotateErr != nil || rotated == "" {
+				t.Fatal("native log did not rotate", rotateErr)
+			}
+			data, err := os.ReadFile(rotated)
+			if err != nil || len(data) == 0 || bytes.IndexByte(data, 0) >= 0 {
+				t.Fatal("native logger failed to append after rotation", err)
+			}
+		})
 	}
 }

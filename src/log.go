@@ -54,7 +54,7 @@ func openJournal(path string) (*journal, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +67,9 @@ func (j *journal) record(e entry) {
 	e.UTC = time.Now().UTC()
 	e.Version = appVersion
 	j.err = json.NewEncoder(j.file).Encode(e)
+	if j.err == nil {
+		j.err = rotateLog(j.file.Name(), logFileLimit)
+	}
 }
 func (j *journal) note(phase, detail string) {
 	if j == nil {

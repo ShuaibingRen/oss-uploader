@@ -281,6 +281,8 @@ func operationCLI(profileName string, show Status) (CLI, func(), error) {
 	return c, cleanup, nil
 }
 func worker(ctx context.Context, t Task) {
+	unpin := pinLogs(logPath(base, t.ID), logPath(base, t.ID)+".1", logPath(base, t.ID)+".2", filepath.Join(base, t.ID, "reports"))
+	defer unpin()
 	j, err := openJournal(logPath(base, t.ID))
 	if err != nil {
 		events <- update{"无法写入本机日志", err.Error(), true}
@@ -604,6 +606,10 @@ func main() {
 		prompt("请使用已打开的上传窗口", 64)
 		return
 	}
+	if err := migrateLegacyLog(base, installDir); err != nil {
+		fmt.Fprintln(os.Stderr, "迁移旧日志:", err)
+	}
+	go maintainLogs(context.Background(), base)
 	// Clear transient plaintext configs left by a prior forced shutdown.
 	if entries, err := os.ReadDir(filepath.Dir(accountPath())); err == nil {
 		for _, entry := range entries {

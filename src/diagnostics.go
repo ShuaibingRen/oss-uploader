@@ -70,6 +70,12 @@ func redactLines(ctx context.Context, w io.Writer, r io.Reader, redact logRedact
 }
 func diagnosticExtension(path string) bool {
 	name := filepath.Base(path)
+	for _, suffix := range []string{".1", ".2"} {
+		if strings.HasSuffix(path, suffix) {
+			path = strings.TrimSuffix(path, suffix)
+			break
+		}
+	}
 	if strings.HasPrefix(name, "ossutil.log") {
 		return true
 	}
@@ -128,25 +134,32 @@ func diagnosticBundle(ctx context.Context, destination, base, id string, redact 
 	z := zip.NewWriter(file)
 	fail := func(err error) error { z.Close(); file.Close(); return err }
 	var included, warnings []string
-	gui := logPath(base, id)
-	f, err := os.Open(gui)
-	if err != nil {
-		return fail(err)
-	}
-	part, err := z.Create("gui/events.jsonl")
-	if err != nil {
+	for _, suffix := range []string{".2", ".1", ""} {
+		gui := logPath(base, id) + suffix
+		f, err := os.Open(gui)
+		if os.IsNotExist(err) {
+			warnings = append(warnings, "GUI log unavailable: events.jsonl"+suffix)
+			continue
+		}
+		if err != nil {
+			return fail(err)
+		}
+		name := "gui/events.jsonl" + suffix
+		part, err := z.Create(name)
+		if err != nil {
+			f.Close()
+			return fail(err)
+		}
+		skipped, e := writeGUI(ctx, part, f, redact)
 		f.Close()
-		return fail(err)
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		if e != nil || skipped > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s had %d invalid records; read error: %v", name, skipped, e))
+		}
+		included = append(included, name)
 	}
-	skipped, e := writeGUI(ctx, part, f, redact)
-	f.Close()
-	if ctx.Err() != nil {
-		return fail(ctx.Err())
-	}
-	if e != nil || skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("GUI log had %d incomplete/invalid records; read error: %v", skipped, e))
-	}
-	included = append(included, "gui/events.jsonl")
 	folders := []struct{ disk, archive string }{
 		{ossutilLogDir(base, id), "ossutil"},
 		{filepath.Join(base, id, "reports"), "reports"},
@@ -214,7 +227,7 @@ func diagnosticBundle(ctx context.Context, destination, base, id string, redact 
 		Files, Warnings []string
 		Description     string
 	}{appVersion, id, time.Now().UTC(), included, warnings, "GUI events, native ossutil logs, stdout/stderr and error reports. Credentials/signatures redacted. File names and paths retained for diagnosis."}, "", "  ")
-	part, err = z.Create("bundle.json")
+	part, err := z.Create("bundle.json")
 	if err != nil {
 		return fail(err)
 	}
@@ -228,6 +241,8 @@ func diagnosticBundle(ctx context.Context, destination, base, id string, redact 
 	return file.Close()
 }
 func sendLog(ctx context.Context, c Runner, base, id string, targets ...Task) (string, error) {
+	unpin := pinLogs(logPath(base, id), logPath(base, id)+".1", logPath(base, id)+".2", filepath.Dir(ossutilLogDir(base, id)), filepath.Join(base, id, "reports"))
+	defer unpin()
 	if !idPattern.MatchString(id) {
 		return "", errors.New("请选择任务")
 	}

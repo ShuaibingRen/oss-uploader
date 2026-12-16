@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -57,6 +58,10 @@ func (c CLI) Run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	if dir != "" {
 		cmd.Dir = dir
+		// 1.x derives the log directory from argv[0], not just the CWD.
+		if c.NativeV1 {
+			cmd.Args[0] = filepath.Base(c.Path)
+		}
 	}
 	var out bytes.Buffer
 	var recent, diag recentOutput
