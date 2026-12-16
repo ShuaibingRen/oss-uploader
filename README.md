@@ -4,7 +4,7 @@ Windows OSS 上传助手，支持配置 AK、Bucket 和目录前缀，按文件�
 
 [下载最新完整安装包](https://github.com/ShuaibingRen/oss-uploader/releases/latest) · [更新站点](https://shuaibingren.github.io/oss-uploader/)
 
-默认更新目录已内置为 https://shuaibingren.github.io/oss-uploader/updates/ ，无需手动填写即可检查更新，自定义地址仍可在账号配置中设置。旧版 Huabio Uploader 1.2.0 或更高版本可以直接检查更新。旧数据目录、任务和断点保留，新安装启动 OssUploader.exe。
+点击“检查更新”直接在浏览器打开 [下载页](https://shuaibingren.github.io/oss-uploader/)，下载新版后关闭软件，替换原目录中的 OssUploader.exe，再打开。安装包只保留 OssUploader.exe 作为 GUI 入口。用户数据保存在 %LOCALAPPDATA%\OssUploader\，旧目录自动迁移，账号、任务、日志和断点保留。
 
 [安装说明](INSTALL.md) · [自动发布流程](AUTOMATION.md)
 

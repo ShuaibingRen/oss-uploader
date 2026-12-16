@@ -14,7 +14,7 @@ for name in ['latest.json','OssUploader-'+version+'.exe','HuabioUploader-'+versi
  shutil.copyfile(ROOT/'src/admin-release'/name,out/name)
 zipname='OssUploader-'+version+'-Windows-x64.zip'
 with zipfile.ZipFile(out/zipname,'w',zipfile.ZIP_DEFLATED) as z:
- z.write(exe,'OssUploader.exe');z.write(exe,'HuabioUploader.exe')
+ z.write(exe,'OssUploader.exe')
  z.writestr('ossutil.exe',binary('win2'));z.writestr('ossutil-1.7.19/ossutil.exe',binary('win1'))
  z.write(ROOT/'INSTALL.md','使用说明.md')
  for path in sorted((ROOT/'src').rglob('*')):
@@ -22,6 +22,7 @@ with zipfile.ZipFile(out/zipname,'w',zipfile.ZIP_DEFLATED) as z:
   if path.is_file() and (path.suffix=='.go' or rel.as_posix() in ['go.mod','signing.pub']):z.write(path,'src/'+rel.as_posix())
 with zipfile.ZipFile(out/zipname) as z:
  assert z.testzip() is None
+ assert 'HuabioUploader.exe' not in z.namelist()
  assert not any('admin-private' in n or n.endswith('.key') or 'account.dat' in n for n in z.namelist())
 names=['OssUploader-'+version+'.exe','HuabioUploader-'+version+'.exe',zipname,'latest.json']
 (out/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256((out/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in names))

@@ -356,31 +356,18 @@ func worker(ctx context.Context, t Task) {
 	}
 	events <- e
 }
-func utility(ctx context.Context, id uintptr, t Task) {
+func uploadLogs(ctx context.Context, t Task) {
+	c, cleanup, err := operationCLI(t.Profile, nil)
+	defer cleanup()
 	result := ""
-	var err error
-	if id == 8 {
-		c, cleanup, e := operationCLI(t.Profile, nil)
-		defer cleanup()
-		err = e
-		if err == nil {
-			c.LogDir = ossutilLogDir(base, t.ID)
-			result, err = sendLog(ctx, c, base, t.ID, t)
-		}
-	} else {
-		a, e := loadAccount()
-		source, sourceErr := resolveUpdateSource(a, e)
-		err = sourceErr
-		if err == nil {
-			result, err = installHTTPSProgress(ctx, source, installDir, publicHex, func(phase, detail string) { events <- update{phase, detail, false} })
-		}
+	if err == nil {
+		c.LogDir = ossutilLogDir(base, t.ID)
+		result, err = sendLog(ctx, c, base, t.ID, t)
 	}
 	if err != nil {
 		events <- update{"操作未完成", err.Error(), true}
-	} else if id == 8 {
-		events <- update{"日志已上传", result, true}
 	} else {
-		events <- update{"更新检查完成", result, true}
+		events <- update{"日志已上传", result, true}
 	}
 }
 func refresh() {
@@ -487,30 +474,30 @@ func action(id, notify uintptr) {
 			enable(pause, false)
 			set(phase, "正在停止 ossutil")
 		}
-	case 8, 9:
-		if id == 8 && current.ID == "" {
+	case 9:
+		ok, _, _ := shell.NewProc("ShellExecuteW").Call(win, 0, uintptr(unsafe.Pointer(wide(defaultDownloadPageURL))), 0, 0, 1)
+		if ok <= 32 {
+			prompt("无法打开浏览器，请访问下载页：\n"+defaultDownloadPageURL, 48)
 			return
 		}
-		if id == 8 {
-			if _, err := os.Stat(logPath(base, current.ID)); err != nil {
-				prompt("此任务尚无日志", 64)
-				return
-			}
-			set(phase, "正在打包并上传诊断日志")
-			set(detail, current.ID)
-		} else {
-			if prompt("从 HTTPS 更新源检查并安装通过签名校验的新版本？更新将在下次打开时启用，原程序保留。", 0x124) != 6 {
-				return
-			}
-			set(phase, "正在检查更新")
-			set(detail, "检查管理员发布的签名版本")
+		set(phase, "已打开下载页")
+		set(detail, "下载后关闭软件，替换原目录中的 OssUploader.exe，再打开新版。")
+	case 8:
+		if current.ID == "" {
+			return
 		}
+		if _, err := os.Stat(logPath(base, current.ID)); err != nil {
+			prompt("此任务尚无日志", 64)
+			return
+		}
+		set(phase, "正在打包并上传诊断日志")
+		set(detail, current.ID)
 		t := current
 		t.Profile = strings.TrimSpace(get(profile))
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
 		buttons()
-		go utility(ctx, id, t)
+		go uploadLogs(ctx, t)
 	case 10:
 		if prompt("下次启动时使用软件包原版？现有任务和断点保留。", 0x124) == 6 {
 			if err := rollback(installDir); err != nil {
@@ -605,6 +592,9 @@ func main() {
 	if mutex == 0 || e == syscall.Errno(183) {
 		prompt("请使用已打开的上传窗口", 64)
 		return
+	}
+	if err := removeLegacyLauncher(installDir, exePath); err != nil {
+		prompt("无法删除旧启动文件，请关闭其他上传窗口后删除 HuabioUploader.exe。\n"+err.Error(), 48)
 	}
 	if err := migrateDataDirectory(os.Getenv("LOCALAPPDATA")); err != nil {
 		prompt("无法迁移到 OssUploader 数据目录。原文件已保留。\n"+err.Error(), 48)

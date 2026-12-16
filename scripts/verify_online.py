@@ -30,4 +30,7 @@ print('Live Pages update and legacy-client compatibility verified for '+expected
 env=os.environ.copy()
 env.update(OSS_UPLOADER_LIVE_UPDATE_URL=base,OSS_UPLOADER_LIVE_VERSION=expected,GOFLAGS='-buildvcs=false')
 subprocess.run(['go','test','-count=1','-v','-run','^TestLiveHTTPSUpdate$','-timeout','180s','.'],cwd=root/'src',env=env,check=True)
-print('Actual Go updater installed and verified live version '+expected)
+print('Legacy Go updater compatibility verified for live version '+expected)
+with urllib.request.urlopen(base.removesuffix('updates/'),timeout=30) as response:page=response.read().decode()
+assert 'updates/OssUploader-'+expected+'.exe' in page and '下载完整安装包' in page, 'Live download page missing release links'
+print('Browser download page verified for '+expected)
