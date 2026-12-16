@@ -148,6 +148,10 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if n == 2 && s.stop != nil {
 			s.stop()
 			s.stop = nil
+			// Withhold the response until the cancelled native process disconnects.
+			// Returning 200 here can acknowledge a part that was deliberately not
+			// stored and let the process rewrite its checkpoint while being killed.
+			<-r.Context().Done()
 			return
 		}
 		s.parts[n] = v
