@@ -363,10 +363,10 @@ func utility(ctx context.Context, id uintptr, t Task) {
 		}
 	} else {
 		a, e := loadAccount()
-		if e != nil || a.UpdateURL == "" {
-			err = fmt.Errorf("当前账号只有上传和列举权限。请在账号配置填写管理员提供的 HTTPS 更新目录。")
-		} else {
-			result, err = installHTTPS(ctx, a.UpdateURL, installDir, publicHex)
+		source, sourceErr := resolveUpdateSource(a, e)
+		err = sourceErr
+		if err == nil {
+			result, err = installHTTPS(ctx, source, installDir, publicHex)
 		}
 	}
 	if err != nil {

@@ -92,8 +92,8 @@ func showAccount() {
 	if err != nil && !os.IsNotExist(err) {
 		prompt(err.Error(), 48)
 	}
-	labels := []string{"AccessKey ID", "AccessKey Secret", "STS Token（可选）", "地域 ID", "Endpoint（可选）", "Bucket 名称", "目录前缀", "HTTPS 更新目录（可选）"}
-	values := []string{a.AccessKeyID, a.Secret, a.Token, a.Region, a.Endpoint, a.bucketName(), a.rootPrefix(), a.UpdateURL}
+	labels := []string{"AccessKey ID", "AccessKey Secret", "STS Token（可选）", "地域 ID", "Endpoint（可选）", "Bucket 名称", "目录前缀", "更新目录（留空默认）"}
+	values := []string{a.AccessKeyID, a.Secret, a.Token, a.Region, a.Endpoint, a.bucketName(), a.rootPrefix(), a.updateSource()}
 	for i, label := range labels {
 		y := 24 + i*45
 		h := accountControl("STATIC", label, 0, 20, y+4, 185, 28, 0)
@@ -106,7 +106,7 @@ func showAccount() {
 		send(accountFields[i], 0x30, font, 1)
 		send(accountFields[i], 0xc5, 1023, 0)
 	}
-	h := accountControl("STATIC", "地域需与 Bucket 一致。Secret 用圆点显示，只保存在本机用户下。", 0, 20, 397, 650, 30, 0)
+	h := accountControl("STATIC", "Secret 加密保存在本机。更新目录留空时使用默认地址。", 0, 20, 397, 650, 30, 0)
 	send(h, 0x30, font, 1)
 	for i, label := range []string{"保存", "保存并测试", "取消"} {
 		ids := []int{1, 3, 2}

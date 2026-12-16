@@ -12,6 +12,25 @@ import (
 
 type Account struct{ AccessKeyID, Secret, Token, Region, Endpoint, UpdateURL, Bucket, Prefix string }
 
+const defaultUpdateURL = "https://shuaibingren.github.io/oss-uploader/updates/"
+
+func (a Account) updateSource() string {
+	if strings.TrimSpace(a.UpdateURL) == "" {
+		return defaultUpdateURL
+	}
+	return a.UpdateURL
+}
+
+// Public software updates do not require an OSS account to be configured.
+func resolveUpdateSource(a Account, loadErr error) (string, error) {
+	if loadErr != nil && !os.IsNotExist(loadErr) {
+		return "", loadErr
+	}
+	source := a.updateSource()
+	_, err := updateURL(source)
+	return source, err
+}
+
 var regionName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)+$`)
 
 var bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
@@ -57,10 +76,8 @@ func (a Account) validate() error {
 			return errors.New("Endpoint 应为 https://oss-地域.aliyuncs.com")
 		}
 	}
-	if a.UpdateURL != "" {
-		if _, err := updateURL(a.UpdateURL); err != nil {
-			return err
-		}
+	if _, err := updateURL(a.updateSource()); err != nil {
+		return err
 	}
 	return nil
 }
