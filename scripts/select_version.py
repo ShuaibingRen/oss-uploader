@@ -11,8 +11,12 @@ if result.returncode:
  if '404' not in result.stderr:raise RuntimeError('Cannot determine latest release; version selection stopped')
  next_version=parse(base)
 else:
- latest=parse(json.loads(result.stdout)['tag_name'].removeprefix('v'))
- next_version=parse(base) if parse(base)>latest else (latest[0],latest[1],latest[2]+1)
+ release=json.loads(result.stdout)
+ latest=parse(release['tag_name'].removeprefix('v'))
+ if release.get('target_commitish')==os.environ.get('GITHUB_SHA') and latest>=parse(base):
+  next_version=latest
+ else:
+  next_version=parse(base) if parse(base)>latest else (latest[0],latest[1],latest[2]+1)
 version='.'.join(map(str,next_version))
 with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('version='+version+'\n')
 print('Release version '+version)

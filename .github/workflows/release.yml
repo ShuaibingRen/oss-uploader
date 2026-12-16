@@ -1,70 +1,136 @@
-name: Publish signed Windows release
+name: Test, build and publish Oss Uploader
 on:
   push:
     branches: [main]
     paths:
-      - 'docs/updates/**'
-      - 'release-files/**'
-      - 'release-signing-public.pem'
-      - 'RELEASE_NOTES.md'
+      - 'src/**'
+      - 'scripts/**'
+      - 'VERSION'
+      - 'INSTALL.md'
       - '.github/workflows/release.yml'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: publish-windows-release
+  group: oss-uploader-production-release
   cancel-in-progress: false
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Verify release files
-        id: verify
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: .build/cache
+          key: ossutil-1.7.19-2.4.1-${{ runner.os }}
+      - name: Fetch official ossutil test binaries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/fetch_tools.py windows
+          else
+            python3 scripts/fetch_tools.py linux
+          fi
+      - name: Run tests including native Windows credential encryption
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import hashlib,json,pathlib,re,shutil,os
-          doc=json.loads(pathlib.Path('docs/updates/latest.json').read_text())
-          version=doc['version']
-          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
-          name='HuabioUploader-'+version+'.exe'
-          binary=pathlib.Path('docs/updates')/name
-          assert hashlib.sha256(binary.read_bytes()).hexdigest()==doc['sha256']
-          temp=pathlib.Path(os.environ['RUNNER_TEMP'])/'release'
-          temp.mkdir()
-          for source in (binary,pathlib.Path('docs/updates/latest.json'),pathlib.Path('release-files')/('HuabioUploader-'+version+'-Windows-x64.zip')):
-              shutil.copy2(source,temp/source.name)
-          checksum=pathlib.Path('release-files/SHA256SUMS.txt').read_text()
-          for line in checksum.splitlines():
-              digest,name=line.split(None,1)
-              name=name.strip()
-              assert '/' not in name and '\\' not in name
-              assert hashlib.sha256((temp/name).read_bytes()).hexdigest()==digest
-          (temp/'SHA256SUMS.txt').write_text(checksum)
-          pathlib.Path(os.environ['RUNNER_TEMP'],'signature.bin').write_bytes(bytes.fromhex(doc['signature']))
-          pathlib.Path(os.environ['RUNNER_TEMP'],'signed-message.txt').write_bytes(('HuabioUploader/windows-amd64\n'+version+'\n'+doc['sha256']+'\n').encode())
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('tag=v'+version+'\n')
-          PY
-          openssl pkeyutl -verify -rawin -pubin -inkey release-signing-public.pem -in "$RUNNER_TEMP/signed-message.txt" -sigfile "$RUNNER_TEMP/signature.bin"
+          export PATH="$(pwd)/.build/tools:$PATH"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export OSSUTIL1_TEST="$GITHUB_WORKSPACE/.build/tools/ossutil1.exe"
+          else
+            export OSSUTIL1_TEST="$GITHUB_WORKSPACE/.build/tools/ossutil1"
+          fi
+          cd src
+          go vet ./...
+          if [ "$RUNNER_OS" = Windows ]; then
+            go test -count=1 -v -timeout 180s ./...
+          else
+            go test -race -count=1 -v -timeout 180s ./...
+          fi
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: .build/cache
+          key: ossutil-windows-release-1.7.19-2.4.1
+      - name: Select next version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/select_version.py
+      - name: Build and sign the complete Windows package
+        env:
+          OSS_UPLOADER_SIGNING_KEY: ${{ secrets.OSS_UPLOADER_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$OSS_UPLOADER_SIGNING_KEY" ]; then
+            echo 'Missing repository secret OSS_UPLOADER_SIGNING_KEY. Set it once before publishing.' >&2
+            exit 1
+          fi
+          python3 scripts/build_release.py --version "$RELEASE_VERSION"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.verify.outputs.tag }}
-        shell: bash
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/is-draft"; then
-            if [ "$(cat "$RUNNER_TEMP/is-draft")" = false ]; then
-              echo 'Release already published. Existing assets retained.'
-              exit 0
-            fi
-            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release/"* --clobber
+          if gh release view "v$RELEASE_VERSION" --json tagName > /dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/existing-release"
+            gh release download "v$RELEASE_VERSION" --pattern latest.json --dir "$RUNNER_TEMP/existing-release"
+            cmp .build/release/latest.json "$RUNNER_TEMP/existing-release/latest.json"
           else
-            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release/"* --draft --target "$GITHUB_SHA" --title "Huabio Uploader $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+            gh release create "v$RELEASE_VERSION" .build/release/OssUploader-*.exe .build/release/HuabioUploader-*.exe .build/release/OssUploader-*.zip .build/release/latest.json .build/release/SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "Oss Uploader $RELEASE_VERSION" --notes-file RELEASE_NOTES.md
           fi
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release edit "v$RELEASE_VERSION" --draft=false --latest
+      - name: Update Pages files while preserving old updater compatibility
+        run: |
+          set -euo pipefail
+          python3 scripts/stage_pages.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs
+          git commit -m 'Publish signed update files [skip ci]'
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - name: Deploy update directory
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify live manifest and signed executable
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/verify_online.py "$PAGE_URL" "$RELEASE_VERSION"
