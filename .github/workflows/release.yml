@@ -1,0 +1,70 @@
+name: Publish signed Windows release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/updates/**'
+      - 'release-files/**'
+      - 'release-signing-public.pem'
+      - 'RELEASE_NOTES.md'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-windows-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify release files
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,shutil,os
+          doc=json.loads(pathlib.Path('docs/updates/latest.json').read_text())
+          version=doc['version']
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
+          name='HuabioUploader-'+version+'.exe'
+          binary=pathlib.Path('docs/updates')/name
+          assert hashlib.sha256(binary.read_bytes()).hexdigest()==doc['sha256']
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])/'release'
+          temp.mkdir()
+          for source in (binary,pathlib.Path('docs/updates/latest.json'),pathlib.Path('release-files')/('HuabioUploader-'+version+'-Windows-x64.zip')):
+              shutil.copy2(source,temp/source.name)
+          checksum=pathlib.Path('release-files/SHA256SUMS.txt').read_text()
+          for line in checksum.splitlines():
+              digest,name=line.split(None,1)
+              name=name.strip()
+              assert '/' not in name and '\\' not in name
+              assert hashlib.sha256((temp/name).read_bytes()).hexdigest()==digest
+          (temp/'SHA256SUMS.txt').write_text(checksum)
+          pathlib.Path(os.environ['RUNNER_TEMP'],'signature.bin').write_bytes(bytes.fromhex(doc['signature']))
+          pathlib.Path(os.environ['RUNNER_TEMP'],'signed-message.txt').write_bytes(('HuabioUploader/windows-amd64\n'+version+'\n'+doc['sha256']+'\n').encode())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('tag=v'+version+'\n')
+          PY
+          openssl pkeyutl -verify -rawin -pubin -inkey release-signing-public.pem -in "$RUNNER_TEMP/signed-message.txt" -sigfile "$RUNNER_TEMP/signature.bin"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.verify.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/is-draft"; then
+            if [ "$(cat "$RUNNER_TEMP/is-draft")" = false ]; then
+              echo 'Release already published. Existing assets retained.'
+              exit 0
+            fi
+            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release/"* --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/release/"* --draft --target "$GITHUB_SHA" --title "Huabio Uploader $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false --latest
