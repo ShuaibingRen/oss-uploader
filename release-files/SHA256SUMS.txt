@@ -1,0 +1,3 @@
+1b402eca802b1486f55de8a0858c996f364157725aaa99754c05f0b4335ea0c4  HuabioUploader-1.3.0.exe
+f8e1f16fc6141c2474fa1aed719dfeeb9b6c790d5dafea6938d840ea9939c3a1  latest.json
+7368e725898da3eaca86d638cebb5151b0aa630e5281a3277003a2e3c6de0af0  HuabioUploader-1.3.0-Windows-x64.zip
