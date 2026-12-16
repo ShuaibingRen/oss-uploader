@@ -1,0 +1,8 @@
+.build/
+admin-private/
+admin-release/
+src/admin-private/
+src/admin-release/
+__pycache__/
+*.key
+*.dat
