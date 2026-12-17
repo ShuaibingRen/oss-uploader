@@ -1,5 +1,5 @@
-Oss Uploader 1.5.1 moves the folder picker next to the source folder field.
+Oss Uploader 1.5.2 shows a green “已通过，请执行下一步” status when upload or verification passes.
 
-The destination now labels the fixed cloud storage root and gives more room to edit the cloud folder name. The interface displays the trailing slash that the uploader adds automatically. Users can enter or paste the folder name with or without that slash.
+The cloud folder field includes the trailing slash as part of the editable path. The uploader adds it when omitted.
 
-The workflow shows practical guidance for uploading, checking files, and forwarding the handoff summary. CRC64 and file comparison details remain in the diagnostic logs.
+The Windows installer and standalone update in GitHub Releases use the Oss Uploader name. The legacy filename remains available at the GitHub Pages update URL for older clients.

@@ -8,4 +8,4 @@ GitHub Pages 的 Source 需一次性切换为 GitHub Actions。发布任务在 R
 
 测试或签名失败时不会切换最新 Pages 清单。由于发布涉及 GitHub Release、Git 提交和 Pages 三个独立操作，Release 成功而 Pages 失败时可能暂时只在 Releases 可见，应检查失败日志后重跑，不要更改或重新生成签名私钥。发布步骤不回滚既有更新源。
 
-为兼容现有 1.2.0/1.3.0，签名消息和更新别名继续使用 HuabioUploader，完整安装包只包含 OssUploader.exe 作为 GUI 入口。新版的“检查更新”只打开浏览器下载页，旧版在线更新清单仍发布以便兼容。用户数据目录使用 OssUploader，首次运行会自动迁移旧 HuabioUploader 目录并保留 AK、任务和断点。
+新版发布的可执行文件和完整安装包均使用 Oss Uploader 名称。为兼容 1.2.0/1.3.0，签名消息继续使用 HuabioUploader，GitHub Pages 的 updates/ 目录继续提供旧客户端自动请求的文件名。新版的“检查更新”打开浏览器下载页。用户数据目录使用 OssUploader，首次运行会自动迁移旧 HuabioUploader 目录并保留 AK、任务和断点。

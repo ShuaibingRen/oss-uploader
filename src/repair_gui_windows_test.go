@@ -42,8 +42,15 @@ func TestWorkflowButtonsFollowCompletedSteps(t *testing.T) {
 
 	current = Task{ID: "HB-20260101-000000-0000000000000001", Folder: "test"}
 	display()
-	if !shown(suffixSlash) || get(suffixSlash) != "/" || get(suffix) != "test" || get(suffixLabel) != "云存储文件夹（可编辑）" {
-		t.Fatal("destination field did not show the folder and its fixed trailing slash")
+	if get(suffix) != "test/" || get(suffixLabel) != "云存储文件夹（可编辑）" {
+		t.Fatal("destination field did not include the trailing slash")
+	}
+	send(suffix, 0xb1, 4, 5) // Select only the trailing slash.
+	empty := wide("")
+	send(suffix, 0xc2, 1, ptr(empty)) // Replace the selection as an edit.
+	runtime.KeepAlive(empty)
+	if get(suffix) != "test" {
+		t.Fatal("trailing slash could not be edited")
 	}
 	type windowRect struct{ Left, Top, Right, Bottom int32 }
 	rect := func(h uintptr) windowRect {
@@ -67,6 +74,9 @@ func TestWorkflowButtonsFollowCompletedSteps(t *testing.T) {
 
 	uploadReady = true
 	buttons()
+	if get(stageLabels[0]) != "已通过，请执行下一步" || stagePassed != [2]bool{true, false} {
+		t.Fatal("the completed upload did not show the next step as a passed status")
+	}
 	if enabled(start) || !enabled(verifyBtn) || enabled(receiptBtn) || shown(repairBtn) || shown(copyBtn) {
 		t.Fatal("incorrect action gates after uploading")
 	}
@@ -79,6 +89,21 @@ func TestWorkflowButtonsFollowCompletedSteps(t *testing.T) {
 	approvedPlan = nil
 	receipt = &acceptance{TaskID: current.ID, Destination: current.target(), Files: 1}
 	buttons()
+	if get(stageLabels[1]) != "已通过，请执行下一步" || stagePassed != [2]bool{true, true} {
+		t.Fatal("the completed verification did not show the next step as a passed status")
+	}
+	dc := call("GetDC", win)
+	if dc == 0 {
+		t.Fatal("could not get the test window device context")
+	}
+	defer call("ReleaseDC", win, dc)
+	if windowProc(win, 0x138, dc, stageLabels[1]) == 0 {
+		t.Fatal("the passed status did not supply a background brush")
+	}
+	color, _, _ := gdi.NewProc("GetTextColor").Call(dc)
+	if r, g, b := color&255, color>>8&255, color>>16&255; g <= r || g <= b {
+		t.Fatalf("passed status text should be green, got COLORREF %#x", color)
+	}
 	if !enabled(receiptBtn) || shown(copyBtn) {
 		t.Fatal("copy must wait for summary generation")
 	}

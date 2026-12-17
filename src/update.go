@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var appVersion = "1.5.1"
+var appVersion = "1.5.2"
 
 const cliDigest = "400d8191e705edb4146ac7692f8398fc939c182b81943532c304bb7dcd577549"
 

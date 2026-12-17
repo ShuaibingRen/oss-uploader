@@ -20,6 +20,7 @@ import (
 // Keep the distribution to a single, dependency-free Windows executable.
 var user = syscall.NewLazyDLL("user32.dll")
 var kernel = syscall.NewLazyDLL("kernel32.dll")
+var gdi = syscall.NewLazyDLL("gdi32.dll")
 var shell = syscall.NewLazyDLL("shell32.dll")
 var ole = syscall.NewLazyDLL("ole32.dll")
 
@@ -68,10 +69,11 @@ func browse() string {
 	return syscall.UTF16ToString(buf[:])
 }
 
-var win, instance, font, heading, history, source, dest, suffix, suffixLabel, suffixSlash, choose uintptr
+var win, instance, font, heading, history, source, dest, suffix, suffixLabel, choose uintptr
 var start, pause, phase, detail, logBox, folder, logs, sendLogs uintptr
 var verifyBtn, repairBtn, receiptBtn, copyBtn uintptr
 var stageLabels [3]uintptr
+var stagePassed [2]bool
 var base, exe, installDir, newTaskProfile string
 var current Task
 var ids []string
@@ -80,6 +82,8 @@ var activeTransfer transferMode
 var uploadReady, readOnlyBatch, receiptShown bool
 var receipt *acceptance
 var approvedPlan *repairPlan
+
+const passedStatus = "已通过，请执行下一步"
 
 type transferMode uint8
 
@@ -116,7 +120,7 @@ func control(class, text string, flags uintptr, x, y, w, h, id int) uintptr {
 func label(s string, x, y, w, h int) uintptr { return control("STATIC", s, 0x80, x, y, w, h, 0) }
 func makeFont(height int32, weight int) uintptr {
 	name := wide("Microsoft YaHei UI")
-	h, _, _ := syscall.NewLazyDLL("gdi32.dll").NewProc("CreateFontW").Call(uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(name))
+	h, _, _ := gdi.NewProc("CreateFontW").Call(uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0, ptr(name))
 	runtime.KeepAlive(name)
 	return h
 }
@@ -139,8 +143,7 @@ func layout() {
 	suffixLabel = label("云存储文件夹", 404, 164, 332, 22)
 	dest = control("EDIT", "", 0x00810880, 118, 186, 274, 28, 0)
 	send(dest, 0x30, makeFont(-13, 400), 1)
-	suffix = control("EDIT", "", 0x00810080, 404, 186, 305, 28, 3)
-	suffixSlash = label("/", 717, 190, 18, 22)
+	suffix = control("EDIT", "", 0x00810080, 404, 186, 332, 28, 3)
 	send(suffix, 0xc5, 255, 0)
 	control("STATIC", "", 0x10, 24, 229, 712, 2, 0)
 
@@ -224,7 +227,6 @@ func buttons() {
 	default:
 		set(suffixLabel, "云存储文件夹")
 	}
-	visible(suffixSlash, hasTask)
 	enable(start, free && hasTask && !uploadReady)
 	enable(verifyBtn, free && uploadReady)
 	enable(receiptBtn, free && receipt != nil && !receiptShown)
@@ -249,7 +251,7 @@ func buttons() {
 		uploadButton = "继续上传"
 	}
 	if uploadReady {
-		uploadStatus, uploadButton, verifyStatus = "通过", "上传完成", "待开始"
+		uploadStatus, uploadButton, verifyStatus = passedStatus, "上传完成", "待开始"
 	}
 	if readOnlyBatch {
 		uploadButton, verifyButton = "已载入", "只读复核"
@@ -266,11 +268,12 @@ func buttons() {
 		verifyStatus = "有差异"
 	}
 	if receipt != nil {
-		verifyStatus, verifyButton, notifyStatus = "通过", "再次只读复核", "可生成摘要"
+		verifyStatus, verifyButton, notifyStatus = passedStatus, "再次只读复核", "可生成摘要"
 		if receiptShown {
 			notifyStatus = "待发送"
 		}
 	}
+	stagePassed = [2]bool{uploadStatus == passedStatus, verifyStatus == passedStatus}
 	set(stageLabels[0], uploadStatus)
 	set(stageLabels[1], verifyStatus)
 	set(stageLabels[2], notifyStatus)
@@ -341,7 +344,10 @@ func display() {
 	if folderName == "" && len(current.Files) > 0 {
 		folderName = current.ID + "/data"
 	}
-	set(suffix, strings.TrimSuffix(folderName, "/"))
+	if folderName != "" && !strings.HasSuffix(folderName, "/") {
+		folderName += "/"
+	}
+	set(suffix, folderName)
 	prefix := ""
 	if current.ID != "" {
 		prefix = "oss://" + current.bucketName() + "/" + current.rootPrefix()
@@ -601,8 +607,8 @@ func action(id, notify uintptr) {
 				call("SetFocus", suffix)
 				return
 			}
+			set(suffix, name+"/")
 			current.Folder = name
-			set(suffix, name)
 			current.Profile = newTaskProfile
 		}
 		startTransfer(transferUpload, nil)
@@ -721,6 +727,22 @@ func windowProc(h, msg, w, l uintptr) uintptr {
 		action(w&65535, w>>16)
 	case 0x113:
 		refresh()
+	case 0x138: // WM_CTLCOLORSTATIC
+		for i, passed := range stagePassed {
+			if passed && l == stageLabels[i] {
+				const buttonFace = 15 // COLOR_BTNFACE
+				background := call("GetSysColor", buttonFace)
+				green := uintptr(0x3d7413) // COLORREF for #13743D
+				r, g, b := background&255, background>>8&255, background>>16&255
+				if 299*r+587*g+114*b < 128000 {
+					green = 0x9ddf89 // #89DF9D on a dark system background
+				}
+				gdi.NewProc("SetTextColor").Call(w, green)
+				gdi.NewProc("SetBkColor").Call(w, background)
+				return call("GetSysColorBrush", buttonFace)
+			}
+		}
+		return call("DefWindowProcW", h, msg, w, l)
 	case 0x10:
 		if cancel != nil {
 			quit = true

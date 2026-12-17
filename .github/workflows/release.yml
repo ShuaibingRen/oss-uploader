@@ -103,7 +103,11 @@ jobs:
             gh release download "v$RELEASE_VERSION" --pattern latest.json --dir "$RUNNER_TEMP/existing-release"
             cmp .build/release/latest.json "$RUNNER_TEMP/existing-release/latest.json"
           else
-            gh release create "v$RELEASE_VERSION" .build/release/OssUploader-*.exe .build/release/HuabioUploader-*.exe .build/release/OssUploader-*.zip .build/release/latest.json .build/release/SHA256SUMS.txt --draft --target "$GITHUB_SHA" --title "Oss Uploader $RELEASE_VERSION" --notes-file RELEASE_NOTES.md
+            gh release create "v$RELEASE_VERSION" \
+              ".build/release/OssUploader-$RELEASE_VERSION.exe" \
+              ".build/release/OssUploader-$RELEASE_VERSION-Windows-x64.zip" \
+              .build/release/latest.json .build/release/SHA256SUMS.txt \
+              --draft --target "$GITHUB_SHA" --title "Oss Uploader $RELEASE_VERSION" --notes-file RELEASE_NOTES.md
           fi
           gh release edit "v$RELEASE_VERSION" --draft=false --latest
       - name: Update Pages files while preserving old updater compatibility
