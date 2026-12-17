@@ -14,6 +14,12 @@ import (
 type Diff struct {
 	Missing, SizeMismatch, RemoteOnly []string
 	Matched                           int
+	SizeDetails                       []sizeDifference `json:",omitempty"`
+}
+
+type sizeDifference struct {
+	Path                    string
+	LocalBytes, RemoteBytes int64
 }
 
 func (b *Batch) compare(got, want Inventory) (Diff, []string) {
@@ -27,6 +33,7 @@ func (b *Batch) compare(got, want Inventory) (Diff, []string) {
 			report.Missing = append(report.Missing, f.Path)
 		case have.Size != want[key].Size:
 			report.SizeMismatch = append(report.SizeMismatch, f.Path)
+			report.SizeDetails = append(report.SizeDetails, sizeDifference{Path: f.Path, LocalBytes: want[key].Size, RemoteBytes: have.Size})
 		default:
 			report.Matched++
 			continue
@@ -73,7 +80,7 @@ func (b *Batch) upload(ctx context.Context, pending []string) error {
 		return err
 	}
 	if b.V1 != nil {
-		return b.uploadV1(ctx, pending, false)
+		return b.uploadV1(ctx, pending)
 	}
 	args := []string{"cp", b.Source, b.target(), "-r", "--force", "-j", "5", "--parallel=8",
 		"--files-from-raw", list, "--checkpoint-dir", b.path("checkpoints"),
@@ -232,6 +239,9 @@ func (b *Batch) run(ctx context.Context) error {
 			}
 			acknowledged = true
 		}
+		if len(report.Missing) == 0 {
+			return b.repairDifferences()
+		}
 		summary := fmt.Sprintf("已核对 %d / %d，缺失 %d，大小异常 %d", report.Matched, len(b.Files), len(report.Missing), len(report.SizeMismatch))
 		if attempts >= 4 {
 			if lastError != nil {
@@ -252,8 +262,8 @@ func (b *Batch) run(ctx context.Context) error {
 		}
 		attempts++
 		b.Show(fmt.Sprintf("传输第 %d / 4 轮", attempts), summary)
-		b.Log.record(entry{Event: "transfer", Round: attempts, Total: len(pending)})
-		lastError = b.upload(ctx, pending)
+		b.Log.record(entry{Event: "transfer", Round: attempts, Total: len(report.Missing)})
+		lastError = b.upload(ctx, report.Missing)
 		if lastError != nil && ctx.Err() == nil {
 			b.Log.note("传输进程异常", lastError.Error())
 		}

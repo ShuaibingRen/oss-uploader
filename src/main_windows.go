@@ -68,13 +68,26 @@ func browse() string {
 	return syscall.UTF16ToString(buf[:])
 }
 
-var win, instance, font, heading, history, source, dest, profile, choose, start, pause, phase, detail, logBox, folder uintptr
+var win, instance, font, heading, history, source, dest, suffix, profile, profileLabel, choose, start, pause, phase, detail, logBox, folder uintptr
 var base, exe, installDir string
-var logs, sendLogs, updateBtn, resetBtn, accountBtn, repairBtn uintptr
+var logs, sendLogs, updateBtn, resetBtn, accountBtn, repairBtn, replaceBtn uintptr
 var current Task
 var ids []string
 var cancel context.CancelFunc
-var repairable = make(map[string]bool)
+
+type repairOptions struct {
+	missing, sizeMismatch bool
+}
+
+var repairable = make(map[string]repairOptions)
+
+type transferMode uint8
+
+const (
+	transferNormal transferMode = iota
+	transferMissing
+	transferMismatch
+)
 
 type update struct {
 	phase, detail string
@@ -89,23 +102,30 @@ type previewRequest struct {
 	source, target string
 	report         Diff
 	repair         bool
-	reply          chan bool
+	replacements   []sizeDifference
+	reply          chan previewDecision
 }
 
 var previews = make(chan previewRequest, 1)
 
-func confirmTransfer(ctx context.Context, t Task, report Diff, repair bool) bool {
-	req := previewRequest{ctx: ctx, source: t.Source, target: t.target(), report: report, repair: repair, reply: make(chan bool, 1)}
+type previewDecision struct {
+	approved bool
+	files    []string
+}
+
+func askTransfer(ctx context.Context, t Task, req previewRequest) previewDecision {
+	req.ctx, req.source, req.target = ctx, t.Source, t.target()
+	req.reply = make(chan previewDecision, 1)
 	select {
 	case previews <- req:
 	case <-ctx.Done():
-		return false
+		return previewDecision{}
 	}
 	select {
-	case ok := <-req.reply:
-		return ok
+	case decision := <-req.reply:
+		return decision
 	case <-ctx.Done():
-		return false
+		return previewDecision{}
 	}
 }
 
@@ -142,10 +162,12 @@ func layout() {
 	source = control("EDIT", "", 0x00800880, 118, 109, 618, 28, 0)
 	label("上传到", 24, 151, 94, 24)
 	dest = control("EDIT", "", 0x00800880, 118, 147, 618, 28, 0)
-	label("配置名称", 24, 189, 94, 24)
-	profile = control("EDIT", "", 0x00810080, 118, 185, 208, 28, 3)
+	label("目标后缀", 24, 189, 94, 24)
+	suffix = control("EDIT", "", 0x00810080, 118, 185, 428, 28, 3)
+	send(suffix, 0xc5, 255, 0)
+	profileLabel = label("配置名", 332, 189, 66, 24)
+	profile = control("EDIT", "", 0x00810080, 404, 185, 142, 28, 0)
 	accountBtn = control("BUTTON", "账号配置 / AK", 0x10000, 560, 181, 176, 34, 21)
-	label("已存 GUI 配置优先", 340, 188, 210, 25)
 	control("STATIC", "", 0x10, 24, 230, 712, 2, 0)
 	phase = label("等待选择文件夹", 24, 248, 710, 32)
 	send(phase, 0x30, heading, 1)
@@ -156,8 +178,9 @@ func layout() {
 	sendLogs = control("BUTTON", "上传日志", 0x10000, 262, 499, 126, 40, 8)
 	pause = control("BUTTON", "暂停", 0x10000, 426, 499, 120, 40, 5)
 	start = control("BUTTON", "开始上传", 0x10001, 560, 499, 176, 40, 4)
-	repairBtn = control("BUTTON", "补传缺失文件", 0x10000, 560, 548, 176, 34, 11)
-	label("暂停会保留任务。继续时请使用原电脑、原目录和相同的 ossutil 配置。", 24, 548, 518, 40)
+	repairBtn = control("BUTTON", "补传缺失文件", 0x10000, 382, 548, 168, 34, 11)
+	replaceBtn = control("BUTTON", "重传大小异常文件", 0x10000, 560, 548, 176, 34, 12)
+	label("暂停后可从历史任务继续。", 24, 552, 342, 28)
 	showHistory("")
 }
 func enable(h uintptr, ok bool) {
@@ -171,9 +194,22 @@ func buttons() {
 	free := cancel == nil
 	enable(history, free)
 	enable(choose, free)
-	enable(profile, free && len(current.Files) == 0)
+	draft := current.ID != "" && len(current.Files) == 0
+	enable(suffix, free && draft)
+	useProfile := cliProfileAvailable()
+	enable(profile, free && draft && useProfile)
+	if useProfile {
+		call("ShowWindow", profileLabel, 5)
+		call("ShowWindow", profile, 5)
+		call("SetWindowPos", suffix, 0, 0, 0, 202, 28, 0x16)
+	} else {
+		call("ShowWindow", profileLabel, 0)
+		call("ShowWindow", profile, 0)
+		call("SetWindowPos", suffix, 0, 0, 0, 428, 28, 0x16)
+	}
 	enable(start, free && current.ID != "")
-	enable(repairBtn, free && repairable[current.ID])
+	enable(repairBtn, free && repairable[current.ID].missing)
+	enable(replaceBtn, free && repairable[current.ID].sizeMismatch)
 	enable(pause, !free)
 	enable(folder, current.ID != "")
 	enable(logs, true)
@@ -224,16 +260,42 @@ func selectHistory(i int) {
 	}
 	display()
 }
+func cliProfileAvailable() bool {
+	if _, err := os.Stat(accountPath()); !os.IsNotExist(err) {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	return hasNamedCLIProfile(filepath.Join(home, ".ossutilconfig"))
+}
+
+func showTarget() {
+	target := current.target()
+	if current.ID == "" {
+		target = ""
+	} else if len(current.Files) == 0 && checkFolder(current.Folder) != nil {
+		target = "oss://" + current.bucketName() + "/" + current.rootPrefix()
+	}
+	set(dest, target)
+	send(dest, 0xb1, 0x7fffffff, 0x7fffffff)
+	send(dest, 0xb7, 0, 0)
+}
+
 func display() {
 	lines = nil
 	set(logBox, "")
 	set(source, current.Source)
-	set(dest, current.target())
-	send(dest, 0xb1, 0x7fffffff, 0x7fffffff)
-	send(dest, 0xb7, 0, 0)
+	folderName := current.Folder
+	if folderName == "" && len(current.Files) > 0 {
+		folderName = current.ID + "/data/"
+	}
+	set(suffix, folderName)
+	showTarget()
 	set(profile, current.Profile)
 	set(phase, "准备上传")
-	set(detail, "确认目录和配置后开始。请保持文件不变，避免电脑休眠。")
+	set(detail, "核对目标地址后开始。可修改目标后缀，上传时请保持源文件不变。")
 	set(start, "开始上传")
 	if len(current.Files) > 0 {
 		set(start, "继续并核验")
@@ -285,7 +347,7 @@ func operationCLI(profileName string, show Status) (CLI, func(), error) {
 	c.Flags = []string{"--language", "en", "--ignore-env-var", "--config-file", path, "--region", a.Region}
 	return c, cleanup, nil
 }
-func worker(ctx context.Context, t Task, repair bool) {
+func worker(ctx context.Context, t Task, mode transferMode) {
 	unpin := pinLogs(logPath(base, t.ID), logPath(base, t.ID)+".1", logPath(base, t.ID)+".2", filepath.Join(base, t.ID, "reports"))
 	defer unpin()
 	j, err := openJournal(logPath(base, t.ID))
@@ -295,7 +357,9 @@ func worker(ctx context.Context, t Task, repair bool) {
 	}
 	show := func(s, d string) { j.note(s, d); events <- update{phase: s, detail: d} }
 	b := Batch{Task: t, Dir: filepath.Join(base, t.ID), Show: show, Wait: 10 * time.Second, Log: j}
-	b.Approve = func(ctx context.Context, report Diff) bool { return confirmTransfer(ctx, b.Task, report, false) }
+	b.Approve = func(ctx context.Context, report Diff) bool {
+		return askTransfer(ctx, b.Task, previewRequest{report: report}).approved
+	}
 	show("检查 ossutil", "核对安装包内的 ossutil 2.4.1")
 	c, cleanup, cliErr := operationCLI(t.Profile, show)
 	defer cleanup()
@@ -317,7 +381,7 @@ func worker(ctx context.Context, t Task, repair bool) {
 				b.Engine = "1.7.19"
 			}
 		}
-		if b.Engine == "1.7.19" || repair && legacy && (t.Profile == "" || guiAccount) {
+		if b.Engine == "1.7.19" || mode != transferNormal && legacy && (t.Profile == "" || guiAccount) {
 			v1 := filepath.Join(installDir, "ossutil-1.7.19", "ossutil.exe")
 			if !legacy || t.Profile != "" && !guiAccount {
 				err = fmt.Errorf("请恢复原始 1.7.19 默认配置再继续")
@@ -346,11 +410,16 @@ func worker(ctx context.Context, t Task, repair bool) {
 			show("上传引擎", "ossutil 2.4.1 · 按文件大小核验")
 		}
 		if err == nil {
-			if repair {
+			switch mode {
+			case transferMissing:
 				err = b.repairMissing(ctx, func(ctx context.Context, report Diff) bool {
-					return confirmTransfer(ctx, b.Task, report, true)
+					return askTransfer(ctx, b.Task, previewRequest{report: report, repair: true}).approved
 				})
-			} else {
+			case transferMismatch:
+				err = b.replaceSizeMismatches(ctx, func(ctx context.Context, choices []sizeDifference) []string {
+					return askTransfer(ctx, b.Task, previewRequest{replacements: choices}).files
+				})
+			default:
 				err = b.run(ctx)
 			}
 		}
@@ -385,13 +454,13 @@ func refresh() {
 	select {
 	case req := <-previews:
 		if req.ctx.Err() != nil {
-			req.reply <- false
-		} else if req.repair {
+			req.reply <- previewDecision{}
+		} else if req.repair || len(req.replacements) > 0 {
 			showRepairPreview(req)
 		} else {
 			report := req.report
-			text := fmt.Sprintf("发现已有上传数据，将逐文件比对并接管。\n\n本地 %s\n目标 %s\n\n路径及大小一致 %d 个（跳过）\n缺失 %d 个（上传）\n大小不同 %d 个（替换）\n仅远端存在 %d 个（保留）\n\n差异已保存至任务目录 diff.json。请先停止旧命令的上传。\n同大小的内容差异无法识别；未完成大文件将重新上传，未导入旧分片断点。\n\n是否继续？", req.source, req.target, report.Matched, len(report.Missing), len(report.SizeMismatch), len(report.RemoteOnly))
-			req.reply <- prompt(text, 0x124) == 6
+			text := fmt.Sprintf("发现已有上传数据，将逐文件比对并接管。\n\n本地 %s\n目标 %s\n\n路径及大小一致 %d 个（跳过）\n缺失 %d 个（上传）\n大小不同 %d 个（等待勾选确认）\n仅远端存在 %d 个（保留）\n\n差异已保存至任务目录 diff.json。请先停止旧命令的上传。\n同大小的内容差异无法识别；未完成大文件将重新上传，未导入旧分片断点。\n\n是否继续？", req.source, req.target, report.Matched, len(report.Missing), len(report.SizeMismatch), len(report.RemoteOnly))
+			req.reply <- previewDecision{approved: prompt(text, 0x124) == 6}
 		}
 	default:
 	}
@@ -414,7 +483,10 @@ func refresh() {
 					}
 				}
 				if e.diff != nil {
-					repairable[current.ID] = len(current.Files) > 0 && len(e.diff.Missing) > 0
+					repairable[current.ID] = repairOptions{
+						missing:      len(current.Files) > 0 && len(e.diff.Missing) > 0,
+						sizeMismatch: len(current.Files) > 0 && len(e.diff.SizeMismatch) > 0,
+					}
 				}
 				if e.phase == "传输核验通过" {
 					set(start, "只读复核")
@@ -446,6 +518,11 @@ func action(id, notify uintptr) {
 		if notify == 1 {
 			selectHistory(int(send(history, 0x147, 0, 0)))
 		}
+	case 3:
+		if notify == 0x300 && current.ID != "" && len(current.Files) == 0 {
+			current.Folder = get(suffix)
+			showTarget()
+		}
 	case 21:
 		showAccount()
 	case 20:
@@ -453,7 +530,11 @@ func action(id, notify uintptr) {
 		if dir == "" {
 			return
 		}
-		t, err := newTask(dir, strings.TrimSpace(get(profile)))
+		profileName := ""
+		if cliProfileAvailable() {
+			profileName = strings.TrimSpace(get(profile))
+		}
+		t, err := newTask(dir, profileName)
 		if err != nil {
 			prompt(err.Error(), 48)
 			return
@@ -465,10 +546,20 @@ func action(id, notify uintptr) {
 		current = t
 		send(history, 0x14e, ^uintptr(0), 0)
 		display()
-	case 4, 11:
-		repair := id == 11
-		if repair && (!repairable[current.ID] || len(current.Files) == 0) {
-			return
+	case 4, 11, 12:
+		mode := transferNormal
+		options := repairable[current.ID]
+		if id == 11 {
+			if !options.missing {
+				return
+			}
+			mode = transferMissing
+		}
+		if id == 12 {
+			if !options.sizeMismatch {
+				return
+			}
+			mode = transferMismatch
 		}
 		if _, err := os.Stat(accountPath()); os.IsNotExist(err) {
 			home, _ := os.UserHomeDir()
@@ -480,15 +571,24 @@ func action(id, notify uintptr) {
 		if current.ID == "" {
 			return
 		}
-		current.Profile = strings.TrimSpace(get(profile))
-		if len(current.Files) == 0 && prompt("将上传此文件夹中的全部文件。请确认是已完成采集的目录。\n\n"+current.Source+"\n\n"+current.target()+"\n\n是否开始？", 0x124) != 6 {
-			return
+		if len(current.Files) == 0 {
+			if err := checkFolder(current.Folder); err != nil {
+				prompt(err.Error(), 48)
+				call("SetFocus", suffix)
+				return
+			}
+			if cliProfileAvailable() {
+				current.Profile = strings.TrimSpace(get(profile))
+			}
+			if prompt("将上传此文件夹中的全部文件。请确认是已完成采集的目录。\n\n"+current.Source+"\n\n"+current.target()+"\n\n是否开始？", 0x124) != 6 {
+				return
+			}
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
 		delete(repairable, current.ID)
 		buttons()
-		go worker(ctx, current, repair)
+		go worker(ctx, current, mode)
 	case 5:
 		if cancel != nil {
 			cancel()
@@ -514,7 +614,9 @@ func action(id, notify uintptr) {
 		set(phase, "正在打包并上传诊断日志")
 		set(detail, current.ID)
 		t := current
-		t.Profile = strings.TrimSpace(get(profile))
+		if len(t.Files) == 0 && cliProfileAvailable() {
+			t.Profile = strings.TrimSpace(get(profile))
+		}
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
 		buttons()

@@ -201,7 +201,12 @@ func TestRealV1(t *testing.T) {
 	files := map[string][]byte{"正常.vsi": []byte("ok"), "_正常_/stack/short.bin": []byte("longer"), "lost.vsi": []byte("lost"), "folder/one.ets": []byte("abcd")}
 	b, f := setup(t, files)
 	testV1Engine(t, b)
-	if err := b.run(context.Background()); err != nil {
+	if err := b.run(context.Background()); err == nil || len(b.LastDiff.SizeMismatch) != 1 || b.LastDiff.SizeMismatch[0] != "_正常_/stack/short.bin" {
+		t.Fatalf("expected a size mismatch after automatic upload: %v, %+v", err, b.LastDiff)
+	}
+	if err := b.replaceSizeMismatches(context.Background(), func(context.Context, []sizeDifference) []string {
+		return []string{"_正常_/stack/short.bin"}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.Lock()

@@ -39,7 +39,12 @@ func TestAdoptDirectory(t *testing.T) {
 				}
 				return true
 			}
-			if err := b.run(context.Background()); err != nil {
+			if err := b.run(context.Background()); err == nil || len(b.LastDiff.SizeMismatch) != 1 || b.LastDiff.SizeMismatch[0] != "nested/broken.bin" {
+				t.Fatalf("expected a size mismatch after automatic upload: %v, %+v", err, b.LastDiff)
+			}
+			if err := b.replaceSizeMismatches(context.Background(), func(context.Context, []sizeDifference) []string {
+				return []string{"nested/broken.bin"}
+			}); err != nil {
 				t.Fatal(err)
 			}
 			f.Lock()

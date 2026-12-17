@@ -15,7 +15,12 @@ func TestPutListOnly(t *testing.T) {
 	f.Lock()
 	f.putListOnly = true
 	f.Unlock()
-	if err := b.run(context.Background()); err != nil {
+	if err := b.run(context.Background()); err == nil || len(b.LastDiff.SizeMismatch) != 1 || b.LastDiff.SizeMismatch[0] != "short.bin" {
+		t.Fatalf("expected a size mismatch after automatic upload: %v, %+v", err, b.LastDiff)
+	}
+	if err := b.replaceSizeMismatches(context.Background(), func(context.Context, []sizeDifference) []string {
+		return []string{"short.bin"}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.run(context.Background()); err != nil {

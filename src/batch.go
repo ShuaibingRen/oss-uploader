@@ -30,7 +30,7 @@ type Task struct {
 	Adopt               bool   `json:",omitempty"`
 	Control             string `json:",omitempty"`
 	Engine              string `json:",omitempty"`
-	Folder              string `json:",omitempty"` // empty on V1 tasks
+	Folder              string `json:",omitempty"` // destination suffix, empty on legacy batch-ID tasks
 	Files               []File
 }
 
@@ -66,8 +66,8 @@ func (t Task) manifestKey() string {
 }
 func (t Task) target() string { return t.uri() + t.dataPrefix() }
 func checkFolder(name string) error {
-	if name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\r\n") || (strings.EqualFold(name, "log") || strings.EqualFold(name, "updates")) || idPattern.MatchString(name) {
-		return errors.New("请选择有效文件夹，log、updates 和旧批次 ID 是保留名称")
+	if name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\r\n\x00") || (strings.EqualFold(name, "log") || strings.EqualFold(name, "updates")) || idPattern.MatchString(name) {
+		return errors.New("目标后缀须为单级目录名，log、updates 和旧批次 ID 为保留名称")
 	}
 	return nil
 }
@@ -187,8 +187,10 @@ func (b *Batch) prepare(ctx context.Context) error {
 	if b.Control != "" && b.Control != "manifest."+b.ID+".csv" {
 		return errors.New("任务清单编号无效")
 	}
-	if b.Folder != "" && (b.Folder != filepath.Base(b.Source) || checkFolder(b.Folder) != nil) {
-		return errors.New("批次路径异常")
+	if b.Folder != "" {
+		if err := checkFolder(b.Folder); err != nil {
+			return err
+		}
 	}
 	if !filepath.IsAbs(b.Source) {
 		return errors.New("源目录无效")

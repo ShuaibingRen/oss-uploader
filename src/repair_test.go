@@ -123,3 +123,66 @@ func TestRepairMissingVerifiedBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceOnlySelectedUnchangedMismatches(t *testing.T) {
+	for _, engine := range []string{"1.7.19", "2.4.1"} {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			original := []byte("original content")
+			files := map[string][]byte{
+				"keep.bin": original, "nested/选中.bin": original, "changed.bin": original,
+				"missing.bin": original, "match.bin": original,
+			}
+			b, f := setup(t, files)
+			if engine == "1.7.19" {
+				testV1Engine(t, b)
+			}
+			if err := b.run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			f.Lock()
+			f.putListOnly = true
+			for _, file := range []string{"keep.bin", "nested/选中.bin", "changed.bin"} {
+				f.items[b.prefix()+file] = []byte("x")
+			}
+			delete(f.items, b.prefix()+"missing.bin")
+			f.Unlock()
+			if err := b.replaceSizeMismatches(ctx, func(context.Context, []sizeDifference) []string { return nil }); err == nil {
+				t.Fatal("cancelled replacement succeeded")
+			}
+			f.Lock()
+			if f.puts[b.prefix()+"nested/选中.bin"] != 1 {
+				t.Error("replacement ran without selection")
+			}
+			f.Unlock()
+			err := b.replaceSizeMismatches(ctx, func(_ context.Context, choices []sizeDifference) []string {
+				if len(choices) != 3 {
+					t.Errorf("unexpected choices: %+v", choices)
+				}
+				for _, row := range choices {
+					if row.LocalBytes != int64(len(original)) || row.RemoteBytes != 1 {
+						t.Errorf("unexpected preview byte counts: %+v", row)
+					}
+				}
+				f.Lock()
+				f.items[b.prefix()+"changed.bin"] = []byte("xx")
+				f.Unlock()
+				return []string{"nested/选中.bin", "changed.bin", "match.bin", "missing.bin"}
+			})
+			if err == nil {
+				t.Fatal("remaining differences were not reported")
+			}
+			f.Lock()
+			defer f.Unlock()
+			if f.denied != 0 || f.puts[b.prefix()+"nested/选中.bin"] != 2 ||
+				!bytes.Equal(f.items[b.prefix()+"nested/选中.bin"], original) {
+				t.Fatal("selected mismatch not repaired", f.denied, f.puts)
+			}
+			for _, file := range []string{"keep.bin", "changed.bin", "missing.bin", "match.bin"} {
+				if f.puts[b.prefix()+file] != 1 {
+					t.Errorf("wrote outside the confirmed and current mismatch set: %s", file)
+				}
+			}
+		})
+	}
+}

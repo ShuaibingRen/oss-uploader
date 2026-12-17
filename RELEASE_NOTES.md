@@ -1,5 +1,7 @@
-A new “补传缺失文件” button becomes available after verification finds missing files in the selected task. Previously verified tasks still open in read-only recheck mode.
+New tasks have an editable destination suffix. The source folder name is the default. The full OSS address updates as the suffix changes, and tasks store the final destination for upload and verification.
 
-A scrollable confirmation window lists missing paths and size differences. The repair checks the confirmed paths again and uploads files that are still missing. It then rechecks the batch and reports remaining differences in diff.json. Pause other writes to the same OSS destination during repair.
+The profile field appears only when a named ossutil profile is available and no GUI account has been saved. Existing tasks keep their saved profile.
 
-Integration tests use both bundled ossutil versions with list and upload permissions. They cover cancellation, an object reappearing after the preview, a new missing file outside the confirmed list, unchanged size-mismatched objects, and a successful recheck.
+Size mismatches now have a separate replacement action. The file list shows relative paths and both byte counts. All rows start unchecked. After confirmation the app rechecks the selected objects, replaces the ones that still have the displayed remote size, and verifies the batch again. Automatic upload and repair only fill missing files.
+
+Windows native control tests cover unchecked defaults and explicit checkbox selection. Transfer tests cover both ossutil versions, changed objects after confirmation, and persistence of a custom destination suffix.

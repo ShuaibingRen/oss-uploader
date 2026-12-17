@@ -35,8 +35,8 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 				prompt(err.Error(), 48)
 				return 0
 			}
-			set(profile, "")
 			if current.ID != "" && len(current.Files) == 0 {
+				current.Profile = ""
 				current.Bucket = a.bucketName()
 				current.Prefix = a.rootPrefix()
 				display()

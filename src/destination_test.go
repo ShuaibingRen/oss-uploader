@@ -9,6 +9,7 @@ import (
 func TestProjectDestination(t *testing.T) {
 	b, f := setup(t, map[string][]byte{"one.vsi": []byte("file")})
 	b.Prefix = "szlab/project-a/"
+	b.Folder = "补交 r2"
 	testV1Engine(t, b)
 	f.Lock()
 	f.putListOnly = true
@@ -16,13 +17,17 @@ func TestProjectDestination(t *testing.T) {
 	if err := b.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(b.target(), "/szlab/project-a/") {
+	if !strings.HasSuffix(b.target(), "/szlab/project-a/补交 r2/") {
 		t.Fatal("target stayed lab-bound")
+	}
+	saved := readTaskForTest(t, b.path("task.json"))
+	if saved.Source != b.Source || saved.target() != b.target() {
+		t.Fatal("custom target was not preserved on reload")
 	}
 	f.Lock()
 	defer f.Unlock()
 	for key := range f.puts {
-		if !strings.HasPrefix(key, "szlab/project-a/") {
+		if !strings.HasPrefix(key, "szlab/project-a/补交 r2/") {
 			t.Fatal("wrong destination", key)
 		}
 	}

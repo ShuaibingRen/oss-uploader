@@ -61,25 +61,42 @@ func legacyConfig(filename string) (bool, string) {
 	return true, region
 }
 
+// Read section names only. The profile field is useful only when there is
+// a named ossutil 2.x profile to select.
+func hasNamedCLIProfile(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
+		name, ok := strings.CutPrefix(line, "[profile ")
+		if ok && strings.HasSuffix(name, "]") && strings.TrimSpace(strings.TrimSuffix(name, "]")) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // v1 lacks --files-from-raw. Collapse fully pending subtrees into one cp -r.
 // Sparse repairs use exact paths. Never include a matched file in a repair.
-func (b *Batch) uploadV1(ctx context.Context, pending []string, repair bool) error {
+func (b *Batch) uploadV1(ctx context.Context, pending []string) error {
 	counts := map[string]int{}
-	if !repair {
-		tally := func(name string, n int) {
-			for dir := path.Dir(name); ; dir = path.Dir(dir) {
-				counts[dir] += n
-				if dir == "." {
-					break
-				}
+	tally := func(name string, n int) {
+		for dir := path.Dir(name); ; dir = path.Dir(dir) {
+			counts[dir] += n
+			if dir == "." {
+				break
 			}
 		}
-		for _, f := range b.Files {
-			tally(f.Path, 1)
-		}
-		for _, name := range pending {
-			tally(name, -1)
-		}
+	}
+	for _, f := range b.Files {
+		tally(f.Path, 1)
+	}
+	for _, name := range pending {
+		tally(name, -1)
 	}
 	done := map[string]bool{}
 	for _, name := range pending {
@@ -87,7 +104,7 @@ func (b *Batch) uploadV1(ctx context.Context, pending []string, repair bool) err
 			return ctx.Err()
 		}
 		group := name
-		for dir := path.Dir(name); !repair && counts[dir] == 0; dir = path.Dir(dir) {
+		for dir := path.Dir(name); counts[dir] == 0; dir = path.Dir(dir) {
 			group = dir
 			if dir == "." {
 				break
@@ -106,17 +123,23 @@ func (b *Batch) uploadV1(ctx context.Context, pending []string, repair bool) err
 		if recursive && group != "." {
 			dest += "/"
 		}
-		args := []string{"cp", local, dest, "-f", "-j", "5", "--parallel=8", "--disable-crc64", "--disable-all-symlink", "--disable-dir-object", "--checkpoint-dir", b.path("checkpoints"), "--output-dir", b.path("reports"), "--retry-times", "5"}
-		if recursive {
-			args = append(args, "-r")
-		}
-		if repair {
-			args = append(args, "--meta", "x-oss-forbid-overwrite:true")
-		}
-		// The validated plan supplies the incremental behavior without HEAD requests.
-		if _, err := b.V1.Run(ctx, args...); err != nil {
+		if err := b.copyV1(ctx, local, dest, recursive, false); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b *Batch) copyV1(ctx context.Context, local, dest string, recursive, createOnly bool) error {
+	args := []string{"cp", local, dest, "-f", "-j", "5", "--parallel=8", "--disable-crc64",
+		"--disable-all-symlink", "--disable-dir-object", "--checkpoint-dir", b.path("checkpoints"),
+		"--output-dir", b.path("reports"), "--retry-times", "5"}
+	if recursive {
+		args = append(args, "-r")
+	}
+	if createOnly {
+		args = append(args, "--meta", "x-oss-forbid-overwrite:true")
+	}
+	_, err := b.V1.Run(ctx, args...)
+	return err
 }

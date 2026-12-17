@@ -69,17 +69,21 @@ func (b *Batch) repairMissing(ctx context.Context, approve func(context.Context,
 	}
 	b.Show("补传缺失文件", fmt.Sprintf("准备上传 %d 个已确认且仍缺失的文件", len(approved)))
 	b.Log.record(entry{Event: "transfer", Total: len(approved)})
-	uploadErr := b.uploadMissingFiles(ctx, approved)
+	return b.verifyAfterRepair(ctx, want, b.uploadSelectedFiles(ctx, approved, nil))
+}
+
+func (b *Batch) verifyAfterRepair(ctx context.Context, want Inventory, uploadErr error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if uploadErr != nil {
 		b.Log.note("传输进程异常", uploadErr.Error())
 	}
-	if _, _, err = b.verifyRemote(ctx, want); err != nil {
+	if _, _, err := b.verifyRemote(ctx, want); err != nil {
 		return err
 	}
-	if err = b.repairDifferences(); err != nil && uploadErr != nil {
+	err := b.repairDifferences()
+	if err != nil && uploadErr != nil {
 		return fmt.Errorf("%v。%w", err, uploadErr)
 	}
 	return err
@@ -92,15 +96,60 @@ func (b *Batch) repairDifferences() error {
 	return fmt.Errorf("仍缺失 %d 个、大小不同 %d 个。详情见 diff.json", len(b.LastDiff.Missing), len(b.LastDiff.SizeMismatch))
 }
 
-// Query the exact key with ListObjectsV2 so restricted upload accounts do not
-// need GetObject. A prefix match can include siblings, which we ignore.
-func (b *Batch) cloudFileExists(ctx context.Context, key string) (bool, error) {
-	objects, err := b.listObjects(ctx, key)
-	_, exists := objects[""]
-	return exists, err
+// Present the current byte counts and replace only selected objects that still
+// have the size originally shown. A later change requires another selection.
+func (b *Batch) replaceSizeMismatches(ctx context.Context, selectFiles func(context.Context, []sizeDifference) []string) error {
+	if len(b.Files) == 0 {
+		return errors.New("请先核验任务")
+	}
+	want, err := b.prepareUpload(ctx)
+	if err != nil {
+		return err
+	}
+	if _, _, err := b.verifyRemote(ctx, want); err != nil {
+		return err
+	}
+	if len(b.LastDiff.SizeDetails) == 0 {
+		return b.repairDifferences()
+	}
+	shown := make(map[string]int64, len(b.LastDiff.SizeDetails))
+	for _, diff := range b.LastDiff.SizeDetails {
+		shown[diff.Path] = diff.RemoteBytes
+	}
+	selection := selectFiles(ctx, b.LastDiff.SizeDetails)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	expected := make(map[string]int64, len(selection))
+	for _, file := range selection {
+		if size, ok := shown[file]; ok {
+			expected[file] = size
+		}
+	}
+	if len(expected) == 0 {
+		return errors.New("已取消重传")
+	}
+	got, _, err := b.verifyRemote(ctx, want)
+	if err != nil {
+		return err
+	}
+	var approved []string
+	for _, file := range b.LastDiff.SizeMismatch {
+		size, selected := expected[file]
+		if selected && got[b.dataPrefix()+file].Size == size {
+			approved = append(approved, file)
+		}
+	}
+	if len(approved) == 0 {
+		return b.repairDifferences()
+	}
+	b.Show("重传选中文件", fmt.Sprintf("准备替换 %d 个已确认的大小异常文件", len(approved)))
+	b.Log.record(entry{Event: "transfer", Total: len(approved)})
+	return b.verifyAfterRepair(ctx, want, b.uploadSelectedFiles(ctx, approved, expected))
 }
 
-func (b *Batch) uploadMissingFiles(ctx context.Context, approved []string) error {
+// Query each exact key with ListObjectsV2 to avoid requiring GetObject.
+func (b *Batch) uploadSelectedFiles(ctx context.Context, approved []string, replace map[string]int64) error {
 	if err := save(b.path("pending.txt"), []byte(strings.Join(approved, "\n")+"\n")); err != nil {
 		return err
 	}
@@ -123,23 +172,32 @@ func (b *Batch) uploadMissingFiles(ctx context.Context, approved []string) error
 			return fmt.Errorf("源文件已变化，请新建批次 %s", file)
 		}
 		key := b.prefix() + b.dataPrefix() + file
-		exists, err := b.cloudFileExists(ctx, key)
+		objects, err := b.listObjects(ctx, key)
 		if err != nil {
 			return err
 		}
-		if exists {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		obj, exists := objects[""]
+		createOnly := replace == nil
+		if createOnly && exists {
 			continue
 		}
+		if !createOnly && (!exists || obj.Size != replace[file]) {
+			b.Show("跳过已变化的对象", file)
+			continue
+		}
+		dest := "oss://" + b.bucketName() + "/" + key
 		if b.V1 != nil {
-			err = b.uploadV1(ctx, []string{file}, true)
-		} else if entry.Size <= 8<<20 {
+			err = b.copyV1(ctx, local, dest, false, createOnly)
+		} else if createOnly && entry.Size <= 8<<20 {
 			// Keep API request bodies small. Large transfers use resumable cp.
 			_, err = b.CLI.Run(ctx, "api", "put-object", "--bucket", b.bucketName(), "--key", key,
 				"--body", "file://"+local, "--forbid-overwrite", "--retry-times", "3")
 		} else {
-			_, err = b.CLI.Run(ctx, "cp", local, "oss://"+b.bucketName()+"/"+key,
-				"--force", "--parallel=8", "--checkpoint-dir", b.path("checkpoints"),
-				"--output-dir", b.path("reports"), "--retry-times", "3")
+			_, err = b.CLI.Run(ctx, "cp", local, dest, "--force", "--parallel=8",
+				"--checkpoint-dir", b.path("checkpoints"), "--output-dir", b.path("reports"), "--retry-times", "3")
 		}
 		if err != nil {
 			failed = fmt.Errorf("%s · %w", file, err)
