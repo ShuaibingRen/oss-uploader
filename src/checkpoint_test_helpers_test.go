@@ -27,21 +27,12 @@ func cancelAfterSavedCheckpoint(t *testing.T, b *Batch, cancel context.CancelFun
 					return nil
 				}
 				var checkpoint struct {
-					Parts []struct {
-						Chunk       struct{ Number int }
-						IsCompleted bool
-					}
 					Data struct{ UploadInfo struct{ UploadID string } }
 				}
 				if json.Unmarshal(data, &checkpoint) != nil {
 					return nil
 				}
-				for _, p := range checkpoint.Parts {
-					if p.Chunk.Number == 1 && p.IsCompleted {
-						ready = true
-					}
-				}
-				if len(checkpoint.Parts) == 0 && checkpoint.Data.UploadInfo.UploadID != "" {
+				if checkpoint.Data.UploadInfo.UploadID != "" {
 					ready = true
 				}
 				return nil

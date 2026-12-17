@@ -93,7 +93,7 @@ func (a Account) temporaryConfig() (string, func(), error) {
 	if err := a.validate(); err != nil {
 		return "", func() {}, err
 	}
-	// ossutil 1.x requires a config file. Persistent storage uses DPAPI.
+	// Pass credentials through a temporary config file. Persistent storage uses DPAPI.
 	dir, err := os.MkdirTemp(filepath.Dir(accountPath()), "session-")
 	if err != nil {
 		return "", func() {}, err

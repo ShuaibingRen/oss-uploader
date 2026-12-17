@@ -1,7 +1,5 @@
-New tasks have an editable destination suffix. The source folder name is the default. The full OSS address updates as the suffix changes, and tasks store the final destination for upload and verification.
+Oss Uploader now ships and uses only ossutil 2.4.1. Data uploads, missing-file repairs and selected replacements use its default streaming CRC64 checks. A reported CRC64 mismatch fails the transfer. Read-only rechecks still compare file paths and byte counts.
 
-The profile field appears only when a named ossutil profile is available and no GUI account has been saved. Existing tasks keep their saved profile.
+Existing tasks first reconcile completed OSS objects and skip matching files. Files interrupted under ossutil 1.7.19 restart under 2.4.1. Resuming a 2.4.1 multipart upload requires ListParts permission to reuse uploaded parts. With upload and object-list permissions alone, the unfinished file can restart and the rest of the batch continues normally.
 
-Size mismatches now have a separate replacement action. The file list shows relative paths and both byte counts. All rows start unchecked. After confirmation the app rechecks the selected objects, replaces the ones that still have the displayed remote size, and verifies the batch again. Automatic upload and repair only fill missing files.
-
-Windows native control tests cover unchecked defaults and explicit checkbox selection. Transfer tests cover both ossutil versions, changed objects after confirmation, and persistence of a custom destination suffix.
+Validation covers CRC failures in single-request and multipart uploads, restricted-permission resume, the existing 2.4.1 checkpoint path, legacy task records and the single-binary installation package.

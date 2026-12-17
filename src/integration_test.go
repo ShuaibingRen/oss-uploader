@@ -39,6 +39,7 @@ type fixture struct {
 	logHook          func()
 	checkObjectWrite func(http.ResponseWriter, *http.Request, string) bool
 	denied           int
+	badCRC           bool
 }
 
 func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +121,7 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" && q.Has("uploadId") {
 		fmt.Fprint(w, "<ListPartsResult><IsTruncated>false</IsTruncated>")
 		for n, v := range s.parts {
-			fmt.Fprintf(w, "<Part><PartNumber>%d</PartNumber><ETag>\"%x\"</ETag><Size>%d</Size></Part>", n, md5.Sum(v), len(v))
+			fmt.Fprintf(w, "<Part><PartNumber>%d</PartNumber><ETag>\"%x\"</ETag><Size>%d</Size><HashCrc64ecma>%d</HashCrc64ecma></Part>", n, md5.Sum(v), len(v), crc64.Checksum(v, table))
 		}
 		fmt.Fprint(w, "</ListPartsResult>")
 		return
@@ -144,7 +145,11 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	v, _ := io.ReadAll(r.Body)
 	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", md5.Sum(v)))
-	w.Header().Set("X-Oss-Hash-Crc64ecma", fmt.Sprint(crc64.Checksum(v, table)))
+	crc := crc64.Checksum(v, table)
+	if s.badCRC {
+		crc ^= 1
+	}
+	w.Header().Set("X-Oss-Hash-Crc64ecma", fmt.Sprint(crc))
 	if q.Has("partNumber") {
 		n, _ := strconv.Atoi(q.Get("partNumber"))
 		s.counts[n]++

@@ -171,7 +171,6 @@ type Batch struct {
 	Show     Status
 	Wait     time.Duration
 	Log      *journal
-	V1       Runner
 	Approve  func(context.Context, Diff) bool
 	LastDiff Diff
 }

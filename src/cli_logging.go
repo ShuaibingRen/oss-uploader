@@ -31,37 +31,28 @@ type commandTrace struct {
 	unpin                    func()
 }
 
-func (c CLI) trace(args []string) (*commandTrace, []string, string, error) {
+func (c CLI) trace(args []string) (*commandTrace, []string, error) {
 	if c.LogDir == "" {
-		return nil, args, "", nil
+		return nil, args, nil
 	}
 	if err := os.MkdirAll(c.LogDir, 0700); err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	folder, err := os.MkdirTemp(c.LogDir, time.Now().UTC().Format("20060102T150405.000")+"-")
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	t := &commandTrace{folder: folder, start: time.Now().UTC(), operation: args[0], engine: "2.4.1", level: logLevel(c.LogLevel)}
 	t.stdout, err = os.OpenFile(filepath.Join(folder, "stdout.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	t.stderr, err = os.OpenFile(filepath.Join(folder, "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		t.stdout.Close()
-		return nil, nil, "", err
+		return nil, nil, err
 	}
-	dir := ""
-	if c.NativeV1 {
-		t.engine = "1.7.19"
-		// 1.x writes ossutil.log in its working directory. All data,
-		// config and checkpoint arguments are absolute, preserving resume.
-		dir = folder
-		args = append(append([]string(nil), args...), "--loglevel", t.level)
-	} else {
-		args = append(append([]string(nil), args...), "--loglevel", t.level, "--log-file", filepath.Join(folder, "ossutil.log"))
-	}
+	args = append(append([]string(nil), args...), "--loglevel", t.level, "--log-file", filepath.Join(folder, "ossutil.log"))
 	t.unpin = pinLogs(folder)
 	ctx, stop := context.WithCancel(context.Background())
 	t.stop, t.done = stop, make(chan struct{})
@@ -78,7 +69,7 @@ func (c CLI) trace(args []string) (*commandTrace, []string, string, error) {
 			}
 		}
 	}()
-	return t, args, dir, nil
+	return t, args, nil
 }
 func (t *commandTrace) finish(runErr error) error {
 	if t == nil {

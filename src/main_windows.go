@@ -367,66 +367,28 @@ func worker(ctx context.Context, t Task, mode transferMode) {
 	b.CLI = c
 	err = cliErr
 	if err == nil {
-		home, _ := os.UserHomeDir()
-		legacy, region := legacyConfig(filepath.Join(home, ".ossutilconfig"))
-		account, accountErr := loadAccount()
-		guiAccount := accountErr == nil
-		if guiAccount {
-			legacy = true
-			region = account.Region
+		j.record(entry{Event: "engine_v2"})
+		show("上传引擎", "ossutil 2.4.1 · 传输 CRC64 校验")
+		if b.Engine == "1.7.19" {
+			show("旧版上传任务", "先核对已完成文件。1.7.19 留下的未完成文件会重新传输。")
 		}
-		if len(t.Files) == 0 {
-			b.Engine = "2.4.1"
-			if legacy && (t.Profile == "" || guiAccount) {
-				b.Engine = "1.7.19"
-			}
-		}
-		if b.Engine == "1.7.19" || mode != transferNormal && legacy && (t.Profile == "" || guiAccount) {
-			v1 := filepath.Join(installDir, "ossutil-1.7.19", "ossutil.exe")
-			if !legacy || t.Profile != "" && !guiAccount {
-				err = fmt.Errorf("请恢复原始 1.7.19 默认配置再继续")
-			} else if _, err = verifiedBinary(v1, v1Digest); err == nil {
-				c := b.CLI.(CLI)
-				c.Path = v1
-				c.NativeV1 = true
-				c.Flags = nil
-				if region != "" {
-					c.Flags = []string{"--region", region, "--sign-version", "v4"}
-				}
-				if guiAccount {
-					for i, flag := range b.CLI.(CLI).Flags {
-						if flag == "--config-file" {
-							c.Flags = append(c.Flags, "--config-file", b.CLI.(CLI).Flags[i+1])
-							break
-						}
-					}
-				}
-				b.V1 = c
-				j.record(entry{Event: "engine_v1"})
-				show("上传引擎", "ossutil 1.7.19 · 已关闭 CRC64")
-			}
-		} else {
-			j.record(entry{Event: "engine_v2"})
-			show("上传引擎", "ossutil 2.4.1 · 按文件大小核验")
-		}
-		if err == nil {
-			switch mode {
-			case transferMissing:
-				err = b.repairMissing(ctx, func(ctx context.Context, report Diff) bool {
-					return askTransfer(ctx, b.Task, previewRequest{report: report, repair: true}).approved
-				})
-			case transferMismatch:
-				err = b.replaceSizeMismatches(ctx, func(ctx context.Context, choices []sizeDifference) []string {
-					return askTransfer(ctx, b.Task, previewRequest{replacements: choices}).files
-				})
-			default:
-				err = b.run(ctx)
-			}
+		b.Engine = "2.4.1"
+		switch mode {
+		case transferMissing:
+			err = b.repairMissing(ctx, func(ctx context.Context, report Diff) bool {
+				return askTransfer(ctx, b.Task, previewRequest{report: report, repair: true}).approved
+			})
+		case transferMismatch:
+			err = b.replaceSizeMismatches(ctx, func(ctx context.Context, choices []sizeDifference) []string {
+				return askTransfer(ctx, b.Task, previewRequest{replacements: choices}).files
+			})
+		default:
+			err = b.run(ctx)
 		}
 	}
 	e := update{phase: "传输核验通过", detail: fmt.Sprintf("%d 个文件的路径和大小一致。请保留源数据，等待接收方确认。", len(b.Files)), done: true}
 	if ctx.Err() != nil {
-		e = update{phase: "已暂停", detail: "继续时将重新核验，并尝试复用分片断点。", done: true}
+		e = update{phase: "已暂停", detail: "继续时先核对已完成的文件。列举分片失败时，未完成的文件将重新上传。", done: true}
 	} else if err != nil {
 		e = update{phase: "未通过核验", detail: err.Error(), done: true, diff: &b.LastDiff}
 	}

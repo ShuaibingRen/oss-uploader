@@ -71,41 +71,79 @@ func TestDataMigrationConflictPreservesFiles(t *testing.T) {
 	}
 }
 func TestCheckpointAfterDataDirectoryMigration(t *testing.T) {
-	for _, engine := range []string{"1.7.19", "2.4.1"} {
-		t.Run(engine, func(t *testing.T) {
-			b, f := setup(t, map[string][]byte{"video.ets": bytes.Repeat([]byte("test"), 1<<20)})
-			local := t.TempDir()
-			b.Dir = filepath.Join(local, "HuabioUploader", "tasks", b.ID)
-			if err := os.MkdirAll(filepath.Dir(b.Dir), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if engine == "1.7.19" {
-				testV1Engine(t, b)
-				b.V1 = smallV1Parts{b.V1}
-			} else {
-				b.CLI = smallParts{b.CLI}
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			f.Lock()
-			f.stop = cancelAfterSavedCheckpoint(t, b, cancel)
-			f.Unlock()
-			if err := b.run(ctx); err != context.Canceled {
-				t.Fatal(err)
-			}
-			if err := migrateDataDirectory(local); err != nil {
-				t.Fatal(err)
-			}
-			b.Dir = filepath.Join(local, "OssUploader", "tasks", b.ID)
-			b.Task = readTaskForTest(t, b.path("task.json"))
-			if err := b.run(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			f.Lock()
-			defer f.Unlock()
-			if f.counts[1] != 1 || f.counts[2] != 2 {
-				t.Fatal("checkpoint not reused after directory migration", f.counts)
-			}
-		})
+	b, f := setup(t, map[string][]byte{"video.ets": bytes.Repeat([]byte("test"), 1<<20)})
+	local := t.TempDir()
+	b.Dir = filepath.Join(local, "HuabioUploader", "tasks", b.ID)
+	if err := os.MkdirAll(filepath.Dir(b.Dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.CLI = smallParts{b.CLI}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Lock()
+	f.stop = cancelAfterSavedCheckpoint(t, b, cancel)
+	f.Unlock()
+	if err := b.run(ctx); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if err := migrateDataDirectory(local); err != nil {
+		t.Fatal(err)
+	}
+	b.Dir = filepath.Join(local, "OssUploader", "tasks", b.ID)
+	b.Task = readTaskForTest(t, b.path("task.json"))
+	if err := b.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.Lock()
+	defer f.Unlock()
+	if f.counts[1] != 1 || f.counts[2] != 2 {
+		t.Fatal("checkpoint not reused after directory migration", f.counts)
+	}
+}
+
+// A task from the old engine carries the same source snapshot and OSS prefix.
+// The new engine must skip completed objects while starting the unfinished file.
+func TestContinueLegacyEngineTaskWithV2(t *testing.T) {
+	ctx := context.Background()
+	complete := []byte("kept")
+	pending := bytes.Repeat([]byte("parts"), 1<<20)
+	b, f := setup(t, map[string][]byte{"complete.txt": complete, "unfinished.ets": pending})
+	b.Engine = "1.7.19"
+	if err := b.prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.manifest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(b.path("manifest.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(b.path("checkpoints"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldCheckpoint := b.path(filepath.Join("checkpoints", "legacy-upload.cp"))
+	legacy := []byte(`{"UploadID":"old-upload","Parts":[{"IsCompleted":true}]}`)
+	if err := os.WriteFile(oldCheckpoint, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.Lock()
+	f.items[b.prefix()+b.manifestKey()] = manifest
+	f.items[b.prefix()+"complete.txt"] = complete
+	f.putListOnly = true
+	f.Unlock()
+	b.Task = readTaskForTest(t, b.path("task.json"))
+	b.CLI = smallParts{b.CLI}
+	if err := b.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(oldCheckpoint); err != nil || !bytes.Equal(contents, legacy) {
+		t.Fatal("old checkpoint was changed", err)
+	}
+	f.Lock()
+	defer f.Unlock()
+	if f.puts[b.prefix()+"complete.txt"] != 0 || f.counts[1] != 1 || f.denied != 0 ||
+		!bytes.Equal(f.items[b.prefix()+"unfinished.ets"], pending) {
+		t.Fatalf("unexpected legacy task continuation: puts=%v, parts=%v, denied=%d", f.puts, f.counts, f.denied)
 	}
 }

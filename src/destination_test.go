@@ -10,7 +10,6 @@ func TestProjectDestination(t *testing.T) {
 	b, f := setup(t, map[string][]byte{"one.vsi": []byte("file")})
 	b.Prefix = "szlab/project-a/"
 	b.Folder = "补交 r2"
-	testV1Engine(t, b)
 	f.Lock()
 	f.putListOnly = true
 	f.Unlock()

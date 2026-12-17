@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -24,7 +23,6 @@ type CLI struct {
 	Show             Status
 	Configure        func(*exec.Cmd)
 	LogDir, LogLevel string
-	NativeV1         bool
 }
 
 var progressPattern = regexp.MustCompile(`[0-9.]+%[^\r\n\x1b]{0,100}`)
@@ -48,20 +46,13 @@ func (c CLI) Run(ctx context.Context, args ...string) ([]byte, error) {
 	if len(args) == 0 {
 		return nil, fmt.Errorf("缺少 ossutil 操作")
 	}
-	trace, arguments, dir, err := c.trace(args)
+	trace, arguments, err := c.trace(args)
 	if err != nil {
 		return nil, traceError(err)
 	}
 	cmd := exec.CommandContext(ctx, c.Path, append(arguments, c.Flags...)...)
 	if c.Configure != nil {
 		c.Configure(cmd)
-	}
-	if dir != "" {
-		cmd.Dir = dir
-		// 1.x derives the log directory from argv[0], not just the CWD.
-		if c.NativeV1 {
-			cmd.Args[0] = filepath.Base(c.Path)
-		}
 	}
 	var out bytes.Buffer
 	var recent, diag recentOutput
@@ -84,6 +75,9 @@ func (c CLI) Run(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		if args[0] == "cp" && (crcMismatch.MatchString(diag.String()) || crcMismatch.MatchString(recent.String())) {
+			return nil, fmt.Errorf("%w (%v)", errTransferCRC, err)
+		}
 		code := codePattern.FindString(diag.String())
 		if code == "" {
 			code = codePattern.FindString(recent.String())

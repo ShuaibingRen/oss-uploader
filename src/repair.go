@@ -73,6 +73,9 @@ func (b *Batch) repairMissing(ctx context.Context, approve func(context.Context,
 }
 
 func (b *Batch) verifyAfterRepair(ctx context.Context, want Inventory, uploadErr error) error {
+	if errors.Is(uploadErr, errTransferCRC) {
+		return uploadErr
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -189,15 +192,9 @@ func (b *Batch) uploadSelectedFiles(ctx context.Context, approved []string, repl
 			continue
 		}
 		dest := "oss://" + b.bucketName() + "/" + key
-		if b.V1 != nil {
-			err = b.copyV1(ctx, local, dest, false, createOnly)
-		} else if createOnly && entry.Size <= 8<<20 {
-			// Keep API request bodies small. Large transfers use resumable cp.
-			_, err = b.CLI.Run(ctx, "api", "put-object", "--bucket", b.bucketName(), "--key", key,
-				"--body", "file://"+local, "--forbid-overwrite", "--retry-times", "3")
-		} else {
-			_, err = b.CLI.Run(ctx, "cp", local, dest, "--force", "--parallel=8",
-				"--checkpoint-dir", b.path("checkpoints"), "--output-dir", b.path("reports"), "--retry-times", "3")
+		err = b.copyData(ctx, local, dest, "--force", "--parallel=8", "--retry-times", "3")
+		if errors.Is(err, errTransferCRC) {
+			return fmt.Errorf("%s · %w", file, err)
 		}
 		if err != nil {
 			failed = fmt.Errorf("%s · %w", file, err)

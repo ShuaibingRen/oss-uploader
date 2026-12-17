@@ -2,15 +2,10 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"os"
-	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
-
-const v1Digest = "a90ff4fdb7d282652a5b50d39a6c74640afd1a505bd925ccc58940373cb8d398"
 
 var regionEndpoint = regexp.MustCompile(`^(?:https?://)?oss-((?:[a-z]+-)+[a-z0-9]+)(?:-internal)?\.aliyuncs\.com/?$`)
 
@@ -78,68 +73,4 @@ func hasNamedCLIProfile(path string) bool {
 		}
 	}
 	return false
-}
-
-// v1 lacks --files-from-raw. Collapse fully pending subtrees into one cp -r.
-// Sparse repairs use exact paths. Never include a matched file in a repair.
-func (b *Batch) uploadV1(ctx context.Context, pending []string) error {
-	counts := map[string]int{}
-	tally := func(name string, n int) {
-		for dir := path.Dir(name); ; dir = path.Dir(dir) {
-			counts[dir] += n
-			if dir == "." {
-				break
-			}
-		}
-	}
-	for _, f := range b.Files {
-		tally(f.Path, 1)
-	}
-	for _, name := range pending {
-		tally(name, -1)
-	}
-	done := map[string]bool{}
-	for _, name := range pending {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		group := name
-		for dir := path.Dir(name); counts[dir] == 0; dir = path.Dir(dir) {
-			group = dir
-			if dir == "." {
-				break
-			}
-		}
-		if done[group] {
-			continue
-		}
-		done[group] = true
-		local := filepath.Join(b.Source, filepath.FromSlash(group))
-		dest := b.target()
-		if group != "." {
-			dest += group
-		}
-		recursive := group != name
-		if recursive && group != "." {
-			dest += "/"
-		}
-		if err := b.copyV1(ctx, local, dest, recursive, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (b *Batch) copyV1(ctx context.Context, local, dest string, recursive, createOnly bool) error {
-	args := []string{"cp", local, dest, "-f", "-j", "5", "--parallel=8", "--disable-crc64",
-		"--disable-all-symlink", "--disable-dir-object", "--checkpoint-dir", b.path("checkpoints"),
-		"--output-dir", b.path("reports"), "--retry-times", "5"}
-	if recursive {
-		args = append(args, "-r")
-	}
-	if createOnly {
-		args = append(args, "--meta", "x-oss-forbid-overwrite:true")
-	}
-	_, err := b.V1.Run(ctx, args...)
-	return err
 }

@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestFolderCollision(t *testing.T) {
@@ -175,87 +174,6 @@ func TestUpdate(t *testing.T) {
 	doc, _ = json.Marshal(r)
 	if _, err := parseRelease(doc, hex.EncodeToString(pub)); err == nil {
 		t.Fatal("forged version")
-	}
-}
-
-func testV1Engine(t *testing.T, b *Batch) {
-	exe := os.Getenv("OSSUTIL1_TEST")
-	if exe == "" {
-		t.Skip("set OSSUTIL1_TEST to the official 1.7.19 executable")
-	}
-	c := b.CLI.(CLI)
-	endpoint := c.Flags[slices.Index(c.Flags, "--endpoint")+1]
-	if !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
-		t.Fatal("loopback only")
-	}
-	c.Path = exe
-	cfg := filepath.Join(t.TempDir(), "dummy")
-	text := "[Credentials]\naccessKeyID=fake\naccessKeySecret=fake\nregion=cn-hangzhou\nendpoint=" + endpoint + "\n"
-	if err := os.WriteFile(cfg, []byte(text), 0600); err != nil {
-		t.Fatal(err)
-	}
-	c.Flags = []string{"--force-path-style", "-e", endpoint, "--config-file", cfg, "--region", "cn-hangzhou", "--sign-version", "v4"}
-	b.V1 = c
-}
-func TestRealV1(t *testing.T) {
-	files := map[string][]byte{"正常.vsi": []byte("ok"), "_正常_/stack/short.bin": []byte("longer"), "lost.vsi": []byte("lost"), "folder/one.ets": []byte("abcd")}
-	b, f := setup(t, files)
-	testV1Engine(t, b)
-	if err := b.run(context.Background()); err == nil || len(b.LastDiff.SizeMismatch) != 1 || b.LastDiff.SizeMismatch[0] != "_正常_/stack/short.bin" {
-		t.Fatalf("expected a size mismatch after automatic upload: %v, %+v", err, b.LastDiff)
-	}
-	if err := b.replaceSizeMismatches(context.Background(), func(context.Context, []sizeDifference) []string {
-		return []string{"_正常_/stack/short.bin"}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f.Lock()
-	defer f.Unlock()
-	for k, v := range files {
-		key := b.prefix() + k
-		n := 1
-		if strings.HasSuffix(k, "short.bin") || k == "lost.vsi" {
-			n = 2
-		}
-		if !bytes.Equal(f.items[key], v) || f.puts[key] != n {
-			t.Errorf("wrong data or counts %s %d", k, f.puts[key])
-		}
-	}
-}
-
-type smallV1Parts struct{ Runner }
-
-func (c smallV1Parts) Run(ctx context.Context, args ...string) ([]byte, error) {
-	for i, s := range args {
-		if s == "--parallel=8" {
-			args[i] = "--parallel=1"
-		}
-	}
-	args = append(args, "--part-size=1048576", "--bigfile-threshold=1048576")
-	return c.Runner.Run(ctx, args...)
-}
-
-func TestCheckpointV1(t *testing.T) {
-	b, f := setup(t, map[string][]byte{"video.ets": bytes.Repeat([]byte("test"), 1<<20)})
-	testV1Engine(t, b)
-	b.V1 = smallV1Parts{b.V1}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	f.Lock()
-	f.stop = cancelAfterSavedCheckpoint(t, b, cancel)
-	f.Unlock()
-	if err := b.run(ctx); err != context.Canceled {
-		t.Fatalf("expected interrupt, got %v", err)
-	}
-	b.Task = readTaskForTest(t, b.path("task.json"))
-	if err := b.run(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	f.Lock()
-	defer f.Unlock()
-	t.Log("1.7.19 part transmissions", f.counts)
-	if f.counts[1] != 1 || f.counts[2] != 2 || f.counts[4] != 1 {
-		t.Fatal("checkpoint not reused")
 	}
 }
 

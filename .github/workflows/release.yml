@@ -32,8 +32,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build/cache
-          key: ossutil-1.7.19-2.4.1-${{ runner.os }}
-      - name: Fetch official ossutil test binaries
+          key: ossutil-2.4.1-${{ runner.os }}
+      - name: Fetch official ossutil test binary
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
@@ -46,11 +46,6 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$(pwd)/.build/tools:$PATH"
-          if [ "$RUNNER_OS" = Windows ]; then
-            export OSSUTIL1_TEST="$GITHUB_WORKSPACE/.build/tools/ossutil1.exe"
-          else
-            export OSSUTIL1_TEST="$GITHUB_WORKSPACE/.build/tools/ossutil1"
-          fi
           cd src
           go vet ./...
           if [ "$RUNNER_OS" = Windows ]; then
@@ -79,7 +74,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build/cache
-          key: ossutil-windows-release-1.7.19-2.4.1
+          key: ossutil-windows-release-2.4.1
       - name: Select next version
         id: version
         env:

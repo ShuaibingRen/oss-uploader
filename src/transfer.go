@@ -79,15 +79,8 @@ func (b *Batch) upload(ctx context.Context, pending []string) error {
 	if err := save(list, []byte(strings.Join(pending, "\n")+"\n")); err != nil {
 		return err
 	}
-	if b.V1 != nil {
-		return b.uploadV1(ctx, pending)
-	}
-	args := []string{"cp", b.Source, b.target(), "-r", "--force", "-j", "5", "--parallel=8",
-		"--files-from-raw", list, "--checkpoint-dir", b.path("checkpoints"),
-		"--output-dir", b.path("reports"), "--retry-times", "5"}
-	// The plan already excludes equal-size objects. Do not issue HEAD requests via -u.
-	_, err := b.CLI.Run(ctx, args...)
-	return err
+	return b.copyData(ctx, b.Source, b.target(), "-r", "--force", "-j", "5",
+		"--parallel=8", "--files-from-raw", list, "--retry-times", "5")
 }
 
 func (b *Batch) prepareUpload(ctx context.Context) (Inventory, error) {
@@ -264,6 +257,9 @@ func (b *Batch) run(ctx context.Context) error {
 		b.Show(fmt.Sprintf("传输第 %d / 4 轮", attempts), summary)
 		b.Log.record(entry{Event: "transfer", Round: attempts, Total: len(report.Missing)})
 		lastError = b.upload(ctx, report.Missing)
+		if errors.Is(lastError, errTransferCRC) {
+			return lastError
+		}
 		if lastError != nil && ctx.Err() == nil {
 			b.Log.note("传输进程异常", lastError.Error())
 		}
