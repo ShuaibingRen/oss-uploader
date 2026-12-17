@@ -64,6 +64,11 @@ func TestLiveHTTPSUpdate(t *testing.T) {
 	if source == "" {
 		t.Skip("live Pages verification runs after deployment")
 	}
+	// Simulate an installed client from before updates opened a download page.
+	buildVersion := appVersion
+	t.Cleanup(func() { appVersion = buildVersion })
+	appVersion = "1.3.0"
+
 	dir := t.TempDir()
 	result, err := installHTTPS(context.Background(), source, dir, publicHex)
 	if err != nil {
