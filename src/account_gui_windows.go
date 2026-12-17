@@ -69,7 +69,7 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 					if err != nil {
 						events <- update{phase: "连接测试失败", detail: err.Error(), done: true}
 					} else {
-						events <- update{phase: "连接测试通过", detail: "可列举授权目录。上传时按文件大小核验。", done: true}
+						events <- update{phase: "连接测试通过", detail: "可访问授权的云存储目录。", done: true}
 					}
 				}()
 			} else {

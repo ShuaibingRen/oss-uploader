@@ -68,7 +68,7 @@ func browse() string {
 	return syscall.UTF16ToString(buf[:])
 }
 
-var win, instance, font, heading, history, source, dest, suffix, suffixLabel, choose uintptr
+var win, instance, font, heading, history, source, dest, suffix, suffixLabel, suffixSlash, choose uintptr
 var start, pause, phase, detail, logBox, folder, logs, sendLogs uintptr
 var verifyBtn, repairBtn, receiptBtn, copyBtn uintptr
 var stageLabels [3]uintptr
@@ -130,21 +130,23 @@ func layout() {
 
 	label("上传数据", 24, 57, 110, 24)
 	label("任务", 24, 96, 90, 22)
-	history = control("COMBOBOX", "", 0x210003, 118, 91, 430, 220, 1)
-	choose = control("BUTTON", "选择目录并新建", 0x10000, 560, 89, 176, 34, 20)
+	history = control("COMBOBOX", "", 0x210003, 118, 91, 618, 220, 1)
 	label("源文件夹", 24, 135, 90, 22)
-	source = control("EDIT", "", 0x00810880, 118, 130, 618, 28, 0)
+	source = control("EDIT", "", 0x00810880, 118, 130, 430, 28, 0)
+	choose = control("BUTTON", "选择目录并新建", 0x10000, 560, 127, 176, 34, 20)
 	label("上传到", 24, 190, 90, 22)
-	label("固定前缀", 118, 164, 400, 22)
-	suffixLabel = label("可编辑后缀", 530, 164, 206, 22)
-	dest = control("EDIT", "", 0x00810880, 118, 186, 402, 28, 0)
-	suffix = control("EDIT", "", 0x00810080, 530, 186, 206, 28, 3)
+	label("云存储根目录（固定）", 118, 164, 274, 22)
+	suffixLabel = label("云存储文件夹", 404, 164, 332, 22)
+	dest = control("EDIT", "", 0x00810880, 118, 186, 274, 28, 0)
+	send(dest, 0x30, makeFont(-13, 400), 1)
+	suffix = control("EDIT", "", 0x00810080, 404, 186, 305, 28, 3)
+	suffixSlash = label("/", 717, 190, 18, 22)
 	send(suffix, 0xc5, 255, 0)
 	control("STATIC", "", 0x10, 24, 229, 712, 2, 0)
 
 	label("上传工作流", 24, 244, 200, 22)
 	stepNames := []string{"1  上传", "2  复核", "3  通知验收人"}
-	stepDetails := []string{"传输时校验 CRC64", "比对相对路径和字节数", "生成摘要，供转发验收"}
+	stepDetails := []string{"上传时请勿修改源文件", "检查云端文件是否齐全", "生成摘要，转发给客户"}
 	for i, name := range stepNames {
 		x := 24 + 241*i
 		control("BUTTON", name, 7, x, 271, 230, 112, 0)
@@ -214,10 +216,15 @@ func buttons() {
 		readOnly = 0
 	}
 	send(suffix, 0xcf, readOnly, 0) // EM_SETREADONLY
-	set(suffixLabel, "目标后缀")
-	if free && draft {
-		set(suffixLabel, "可编辑后缀")
+	switch {
+	case free && draft:
+		set(suffixLabel, "云存储文件夹（可编辑）")
+	case hasTask:
+		set(suffixLabel, "云存储文件夹（固定）")
+	default:
+		set(suffixLabel, "云存储文件夹")
 	}
+	visible(suffixSlash, hasTask)
 	enable(start, free && hasTask && !uploadReady)
 	enable(verifyBtn, free && uploadReady)
 	enable(receiptBtn, free && receipt != nil && !receiptShown)
@@ -332,9 +339,9 @@ func display() {
 	set(source, current.Source)
 	folderName := current.Folder
 	if folderName == "" && len(current.Files) > 0 {
-		folderName = current.ID + "/data/"
+		folderName = current.ID + "/data"
 	}
-	set(suffix, folderName)
+	set(suffix, strings.TrimSuffix(folderName, "/"))
 	prefix := ""
 	if current.ID != "" {
 		prefix = "oss://" + current.bucketName() + "/" + current.rootPrefix()
@@ -415,7 +422,18 @@ func worker(ctx context.Context, t Task, mode transferMode, plan *repairPlan) {
 		events <- update{phase: "无法写入本机日志", detail: err.Error(), done: true, mode: mode}
 		return
 	}
-	show := func(s, d string) { j.note(s, d); events <- update{phase: s, detail: d} }
+	show := func(s, d string) {
+		j.note(s, d)
+		switch s {
+		case "检查 ossutil":
+			s, d = "正在准备", "检查上传工具。"
+		case "上传引擎":
+			return
+		case "核对 OSS 路径和字节数":
+			s = "正在检查云端文件"
+		}
+		events <- update{phase: s, detail: d}
+	}
 	b := Batch{Task: t, Dir: filepath.Join(base, t.ID), Show: show, Wait: 10 * time.Second, Log: j}
 	e := update{done: true, mode: mode}
 	show("检查 ossutil", "核对安装包内的 ossutil 2.4.1")
@@ -451,12 +469,12 @@ func worker(ctx context.Context, t Task, mode transferMode, plan *repairPlan) {
 	case mode == transferUpload && e.readOnly:
 		e.phase, e.detail = "发现已有云端目录", "请先只读复核，再确认需要补传或替换的文件。"
 	case mode == transferUpload:
-		e.phase, e.detail = "上传阶段完成", "请开始复核，逐项比对云端路径和字节数。"
+		e.phase, e.detail = "上传阶段完成", "请开始复核，确认云端文件是否齐全。"
 	default:
 		summary := b.acceptance()
 		e.receipt = &summary
 		e.phase = "传输核验通过"
-		e.detail = fmt.Sprintf("%d 个文件的相对路径和字节数一致。可以生成验收摘要。", summary.Files)
+		e.detail = fmt.Sprintf("%d 个文件已通过复核。可以生成验收摘要并转发给客户。", summary.Files)
 	}
 	j.note(e.phase, e.detail)
 	if closeErr := j.file.Close(); j.err != nil || closeErr != nil {
@@ -577,13 +595,14 @@ func action(id, notify uintptr) {
 			return
 		}
 		if len(current.Files) == 0 {
-			name := get(suffix)
-			if err := checkFolder(name); err != nil {
+			name, err := destinationFolder(get(suffix))
+			if err != nil {
 				prompt(err.Error(), 48)
 				call("SetFocus", suffix)
 				return
 			}
 			current.Folder = name
+			set(suffix, name)
 			current.Profile = newTaskProfile
 		}
 		startTransfer(transferUpload, nil)
@@ -599,7 +618,7 @@ func action(id, notify uintptr) {
 		if receipt != nil && !receiptShown {
 			receiptShown = true
 			set(phase, "验收摘要已生成")
-			set(detail, "复制后通过已有沟通渠道转发给验收人。")
+			set(detail, "复制摘要后，通过平时使用的沟通渠道转发给客户。")
 			set(logBox, receipt.text())
 			send(logBox, 0xb1, 0, 0)
 			buttons()

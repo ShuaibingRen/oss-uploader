@@ -75,7 +75,7 @@ func (b *Batch) putManifest(ctx context.Context) error {
 
 func (b *Batch) crcStatus() error {
 	if _, err := os.Stat(b.path("crc-failed")); err == nil {
-		return fmt.Errorf("%w。请检查报告，并使用新的目标后缀新建任务", errTransferCRC)
+		return fmt.Errorf("%w。请检查报告，并使用新的云存储文件夹新建任务", errTransferCRC)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -143,7 +143,7 @@ func (b *Batch) stageUpload(ctx context.Context) error {
 		if err := b.stable(ctx); err != nil {
 			return err
 		}
-		b.Show("执行上传", fmt.Sprintf("第 %d 轮，上传 %d 个缺失文件，传输时校验 CRC64", attempt+1, len(report.Missing)))
+		b.Show("执行上传", fmt.Sprintf("第 %d 轮，上传 %d 个缺失文件", attempt+1, len(report.Missing)))
 		b.Log.record(entry{Event: "transfer", Round: attempt + 1, Total: len(report.Missing)})
 		transferErr := b.stopOnCRC(b.upload(ctx, report.Missing))
 		if errors.Is(transferErr, errTransferCRC) {
@@ -300,7 +300,7 @@ type acceptance struct {
 
 func (a acceptance) text() string {
 	lines := []string{"OSS 批次待验收", "任务编号  " + a.TaskID, "OSS 路径  " + a.Destination,
-		fmt.Sprintf("复核结果  %d 个文件的相对路径和字节数一致", a.Files), "复核时间  " + a.Time}
+		fmt.Sprintf("复核结果  %d 个文件通过", a.Files), "复核时间  " + a.Time}
 	if a.RemoteOnly > 0 {
 		lines = append(lines, fmt.Sprintf("仅云端存在  %d 个对象，已保留", a.RemoteOnly))
 	}

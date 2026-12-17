@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func TestRepairPreviewShowsBothActions(t *testing.T) {
@@ -41,6 +42,25 @@ func TestWorkflowButtonsFollowCompletedSteps(t *testing.T) {
 
 	current = Task{ID: "HB-20260101-000000-0000000000000001", Folder: "test"}
 	display()
+	if !shown(suffixSlash) || get(suffixSlash) != "/" || get(suffix) != "test" || get(suffixLabel) != "云存储文件夹（可编辑）" {
+		t.Fatal("destination field did not show the folder and its fixed trailing slash")
+	}
+	type windowRect struct{ Left, Top, Right, Bottom int32 }
+	rect := func(h uintptr) windowRect {
+		var result windowRect
+		if call("GetWindowRect", h, uintptr(unsafe.Pointer(&result))) == 0 {
+			t.Fatal("could not read control bounds")
+		}
+		return result
+	}
+	sourceRect, chooseRect := rect(source), rect(choose)
+	if sourceRect.Top+sourceRect.Bottom != chooseRect.Top+chooseRect.Bottom || chooseRect.Left <= sourceRect.Right {
+		t.Fatal("the choose button should sit beside the source folder")
+	}
+	destRect, suffixRect := rect(dest), rect(suffix)
+	if suffixRect.Right-suffixRect.Left <= destRect.Right-destRect.Left {
+		t.Fatal("the editable cloud folder should be wider than the fixed root")
+	}
 	if !enabled(start) || enabled(verifyBtn) || enabled(receiptBtn) || shown(repairBtn) || shown(copyBtn) {
 		t.Fatal("incorrect action gates before uploading")
 	}

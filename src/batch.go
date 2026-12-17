@@ -66,9 +66,15 @@ func (t Task) manifestKey() string {
 	return "manifest.csv"
 }
 func (t Task) target() string { return t.uri() + t.dataPrefix() }
+
+func destinationFolder(input string) (string, error) {
+	name := strings.TrimSuffix(input, "/")
+	return name, checkFolder(name)
+}
+
 func checkFolder(name string) error {
 	if name == "" || name == "." || name == ".." || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\r\n\x00") || (strings.EqualFold(name, "log") || strings.EqualFold(name, "updates")) || idPattern.MatchString(name) {
-		return errors.New("目标后缀须为单级目录名，log、updates 和旧批次 ID 为保留名称")
+		return errors.New("云存储文件夹须为单级目录名，log、updates 和旧批次 ID 为保留名称")
 	}
 	return nil
 }

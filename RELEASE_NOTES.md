@@ -1,7 +1,5 @@
-Oss Uploader 1.5.0 introduces a guided Windows workflow for upload, verification, and handoff. The destination shows a fixed OSS prefix beside an editable suffix for new tasks. Account configuration and the update download page are available from the menu.
+Oss Uploader 1.5.1 moves the folder picker next to the source folder field.
 
-New batches automatically fill missing files and retry size anomalies when the destination object can be attributed to the current batch. Historical tasks and previously populated destinations start with read-only verification. If repair is needed, review paths and byte counts and confirm the batch once. The application rechecks approved objects before writing and verifies the entire batch afterward.
+The destination now labels the fixed cloud storage root and gives more room to edit the cloud folder name. The interface displays the trailing slash that the uploader adds automatically. Users can enter or paste the folder name with or without that slash.
 
-Once verification passes, generate and copy a handoff summary with the OSS path, task ID, file count, and verification time. It can be sent to the reviewer using the usual communication channel.
-
-The package continues to use ossutil 2.4.1 and the existing Windows account, task, checkpoint, and log directories.
+The workflow shows practical guidance for uploading, checking files, and forwarding the handoff summary. CRC64 and file comparison details remain in the diagnostic logs.

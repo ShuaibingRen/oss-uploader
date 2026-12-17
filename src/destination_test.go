@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestDestinationFolderAddsExactlyOneTrailingSlash(t *testing.T) {
+	for _, input := range []string{"批次 02", "批次 02/"} {
+		folder, err := destinationFolder(input)
+		task := Task{Bucket: "test-bucket", Prefix: "lab/project/", Folder: folder}
+		if err != nil || task.target() != "oss://test-bucket/lab/project/批次 02/" {
+			t.Errorf("destination from %q = %q, %v", input, task.target(), err)
+		}
+	}
+	for _, input := range []string{"/", "批次//", "项目/批次/", "log/"} {
+		if _, err := destinationFolder(input); err == nil {
+			t.Errorf("accepted invalid destination folder %q", input)
+		}
+	}
+}
+
 func TestProjectDestination(t *testing.T) {
 	b, f := setup(t, map[string][]byte{"one.vsi": []byte("file")})
 	b.Prefix = "szlab/project-a/"
