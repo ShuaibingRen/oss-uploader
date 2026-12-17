@@ -26,18 +26,19 @@ import (
 // Loopback-only fixture. Simulate successful PUTs followed by loss or corruption.
 type fixture struct {
 	sync.Mutex
-	items           map[string][]byte
-	owner           string
-	dataHeads       int
-	puts            map[string]int
-	parts           map[int][]byte
-	counts          map[int]int
-	stop            context.CancelFunc
-	failQuery       bool
-	putListOnly     bool
-	failDataUploads bool
-	logHook         func()
-	denied          int
+	items            map[string][]byte
+	owner            string
+	dataHeads        int
+	puts             map[string]int
+	parts            map[int][]byte
+	counts           map[int]int
+	stop             context.CancelFunc
+	failQuery        bool
+	putListOnly      bool
+	failDataUploads  bool
+	logHook          func()
+	checkObjectWrite func(http.ResponseWriter, *http.Request, string) bool
+	denied           int
 }
 
 func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +111,9 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" && q.Has("uploads") {
+		if s.checkObjectWrite != nil && !s.checkObjectWrite(w, r, key) {
+			return
+		}
 		fmt.Fprintf(w, "<InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>trial</UploadId></InitiateMultipartUploadResult>", bucket, key)
 		return
 	}
@@ -122,6 +126,9 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "POST" && q.Has("uploadId") {
+		if s.checkObjectWrite != nil && !s.checkObjectWrite(w, r, key) {
+			return
+		}
 		var data []byte
 		for i := 1; i <= len(s.parts); i++ {
 			data = append(data, s.parts[i]...)
@@ -155,6 +162,9 @@ func (s *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.parts[n] = v
+		return
+	}
+	if s.checkObjectWrite != nil && !s.checkObjectWrite(w, r, key) {
 		return
 	}
 	if strings.HasSuffix(key, "/manifest.csv") {

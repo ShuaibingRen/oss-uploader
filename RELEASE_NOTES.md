@@ -1,7 +1,5 @@
-The Windows ZIP now contains OssUploader.exe as its only GUI entry point. HuabioUploader.exe is no longer packaged. Starting the new app removes a leftover HuabioUploader.exe in the same installation directory when it is not the running executable; locked or inaccessible files produce a cleanup message. Update old shortcuts to point to OssUploader.exe.
+A new “补传缺失文件” button becomes available after verification finds missing files in the selected task. Previously verified tasks still open in read-only recheck mode.
 
-Check for updates now immediately opens the public download page in the default browser. It requires no OSS account and no confirmation dialog. Downloads and installation are handled by the user through the browser: close the app, replace OssUploader.exe in the original software directory, and reopen it. The account dialog no longer asks for an update source.
+A scrollable confirmation window lists missing paths and size differences. The repair checks the confirmed paths again and uploads files that are still missing. It then rechecks the batch and reports remaining differences in diff.json. Pause other writes to the same OSS destination during repair.
 
-The download page provides the full Windows package and a smaller executable download for existing installations. Keep ossutil.exe and the ossutil-1.7.19 directory when replacing only the GUI executable. Account credentials, tasks, checkpoints, log retention and the OssUploader data-directory migration remain available.
-
-Signed versioned aliases and manifests remain published for clients using the older automatic updater. Packaging validation rejects the obsolete unversioned launcher, and deployment validates the live download page and legacy update compatibility.
+Integration tests use both bundled ossutil versions with list and upload permissions. They cover cancellation, an object reappearing after the preview, a new missing file outside the confirmed list, unchanged size-mismatched objects, and a successful recheck.

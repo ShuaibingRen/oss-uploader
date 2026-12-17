@@ -70,14 +70,16 @@ func browse() string {
 
 var win, instance, font, heading, history, source, dest, profile, choose, start, pause, phase, detail, logBox, folder uintptr
 var base, exe, installDir string
-var logs, sendLogs, updateBtn, resetBtn, accountBtn uintptr
+var logs, sendLogs, updateBtn, resetBtn, accountBtn, repairBtn uintptr
 var current Task
 var ids []string
 var cancel context.CancelFunc
+var repairable = make(map[string]bool)
 
 type update struct {
 	phase, detail string
 	done          bool
+	diff          *Diff
 }
 
 var events = make(chan update, 128)
@@ -86,13 +88,14 @@ type previewRequest struct {
 	ctx            context.Context
 	source, target string
 	report         Diff
+	repair         bool
 	reply          chan bool
 }
 
 var previews = make(chan previewRequest, 1)
 
-func confirmAdoption(ctx context.Context, t Task, report Diff) bool {
-	req := previewRequest{ctx: ctx, source: t.Source, target: t.target(), report: report, reply: make(chan bool, 1)}
+func confirmTransfer(ctx context.Context, t Task, report Diff, repair bool) bool {
+	req := previewRequest{ctx: ctx, source: t.Source, target: t.target(), report: report, repair: repair, reply: make(chan bool, 1)}
 	select {
 	case previews <- req:
 	case <-ctx.Done():
@@ -153,7 +156,8 @@ func layout() {
 	sendLogs = control("BUTTON", "上传日志", 0x10000, 262, 499, 126, 40, 8)
 	pause = control("BUTTON", "暂停", 0x10000, 426, 499, 120, 40, 5)
 	start = control("BUTTON", "开始上传", 0x10001, 560, 499, 176, 40, 4)
-	label("暂停会保留任务。继续时请使用原电脑、原目录和相同的 ossutil 配置。", 24, 557, 712, 26)
+	repairBtn = control("BUTTON", "补传缺失文件", 0x10000, 560, 548, 176, 34, 11)
+	label("暂停会保留任务。继续时请使用原电脑、原目录和相同的 ossutil 配置。", 24, 548, 518, 40)
 	showHistory("")
 }
 func enable(h uintptr, ok bool) {
@@ -169,6 +173,7 @@ func buttons() {
 	enable(choose, free)
 	enable(profile, free && len(current.Files) == 0)
 	enable(start, free && current.ID != "")
+	enable(repairBtn, free && repairable[current.ID])
 	enable(pause, !free)
 	enable(folder, current.ID != "")
 	enable(logs, true)
@@ -280,17 +285,17 @@ func operationCLI(profileName string, show Status) (CLI, func(), error) {
 	c.Flags = []string{"--language", "en", "--ignore-env-var", "--config-file", path, "--region", a.Region}
 	return c, cleanup, nil
 }
-func worker(ctx context.Context, t Task) {
+func worker(ctx context.Context, t Task, repair bool) {
 	unpin := pinLogs(logPath(base, t.ID), logPath(base, t.ID)+".1", logPath(base, t.ID)+".2", filepath.Join(base, t.ID, "reports"))
 	defer unpin()
 	j, err := openJournal(logPath(base, t.ID))
 	if err != nil {
-		events <- update{"无法写入本机日志", err.Error(), true}
+		events <- update{phase: "无法写入本机日志", detail: err.Error(), done: true}
 		return
 	}
-	show := func(s, d string) { j.note(s, d); events <- update{s, d, false} }
+	show := func(s, d string) { j.note(s, d); events <- update{phase: s, detail: d} }
 	b := Batch{Task: t, Dir: filepath.Join(base, t.ID), Show: show, Wait: 10 * time.Second, Log: j}
-	b.Approve = func(ctx context.Context, report Diff) bool { return confirmAdoption(ctx, b.Task, report) }
+	b.Approve = func(ctx context.Context, report Diff) bool { return confirmTransfer(ctx, b.Task, report, false) }
 	show("检查 ossutil", "核对安装包内的 ossutil 2.4.1")
 	c, cleanup, cliErr := operationCLI(t.Profile, show)
 	defer cleanup()
@@ -312,7 +317,7 @@ func worker(ctx context.Context, t Task) {
 				b.Engine = "1.7.19"
 			}
 		}
-		if b.Engine == "1.7.19" {
+		if b.Engine == "1.7.19" || repair && legacy && (t.Profile == "" || guiAccount) {
 			v1 := filepath.Join(installDir, "ossutil-1.7.19", "ossutil.exe")
 			if !legacy || t.Profile != "" && !guiAccount {
 				err = fmt.Errorf("请恢复原始 1.7.19 默认配置再继续")
@@ -341,14 +346,20 @@ func worker(ctx context.Context, t Task) {
 			show("上传引擎", "ossutil 2.4.1 · 按文件大小核验")
 		}
 		if err == nil {
-			err = b.run(ctx)
+			if repair {
+				err = b.repairMissing(ctx, func(ctx context.Context, report Diff) bool {
+					return confirmTransfer(ctx, b.Task, report, true)
+				})
+			} else {
+				err = b.run(ctx)
+			}
 		}
 	}
-	e := update{"传输核验通过", fmt.Sprintf("%d 个文件的路径和大小一致，未比对内容。请保留源数据，等待接收方确认。", len(b.Files)), true}
+	e := update{phase: "传输核验通过", detail: fmt.Sprintf("%d 个文件的路径和大小一致。请保留源数据，等待接收方确认。", len(b.Files)), done: true}
 	if ctx.Err() != nil {
-		e = update{"已暂停", "继续时将重新核验，并尝试复用分片断点。", true}
+		e = update{phase: "已暂停", detail: "继续时将重新核验，并尝试复用分片断点。", done: true}
 	} else if err != nil {
-		e = update{"未通过核验", err.Error(), true}
+		e = update{phase: "未通过核验", detail: err.Error(), done: true, diff: &b.LastDiff}
 	}
 	j.note(e.phase, e.detail)
 	if closeErr := j.file.Close(); j.err != nil || closeErr != nil {
@@ -365,9 +376,9 @@ func uploadLogs(ctx context.Context, t Task) {
 		result, err = sendLog(ctx, c, base, t.ID, t)
 	}
 	if err != nil {
-		events <- update{"操作未完成", err.Error(), true}
+		events <- update{phase: "操作未完成", detail: err.Error(), done: true}
 	} else {
-		events <- update{"日志已上传", result, true}
+		events <- update{phase: "日志已上传", detail: result, done: true}
 	}
 }
 func refresh() {
@@ -375,6 +386,8 @@ func refresh() {
 	case req := <-previews:
 		if req.ctx.Err() != nil {
 			req.reply <- false
+		} else if req.repair {
+			showRepairPreview(req)
 		} else {
 			report := req.report
 			text := fmt.Sprintf("发现已有上传数据，将逐文件比对并接管。\n\n本地 %s\n目标 %s\n\n路径及大小一致 %d 个（跳过）\n缺失 %d 个（上传）\n大小不同 %d 个（替换）\n仅远端存在 %d 个（保留）\n\n差异已保存至任务目录 diff.json。请先停止旧命令的上传。\n同大小的内容差异无法识别；未完成大文件将重新上传，未导入旧分片断点。\n\n是否继续？", req.source, req.target, report.Matched, len(report.Missing), len(report.SizeMismatch), len(report.RemoteOnly))
@@ -399,6 +412,9 @@ func refresh() {
 						showHistory(current.ID)
 						lines = saved
 					}
+				}
+				if e.diff != nil {
+					repairable[current.ID] = len(current.Files) > 0 && len(e.diff.Missing) > 0
 				}
 				if e.phase == "传输核验通过" {
 					set(start, "只读复核")
@@ -449,7 +465,11 @@ func action(id, notify uintptr) {
 		current = t
 		send(history, 0x14e, ^uintptr(0), 0)
 		display()
-	case 4:
+	case 4, 11:
+		repair := id == 11
+		if repair && (!repairable[current.ID] || len(current.Files) == 0) {
+			return
+		}
 		if _, err := os.Stat(accountPath()); os.IsNotExist(err) {
 			home, _ := os.UserHomeDir()
 			if _, err = os.Stat(filepath.Join(home, ".ossutilconfig")); os.IsNotExist(err) {
@@ -466,8 +486,9 @@ func action(id, notify uintptr) {
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
+		delete(repairable, current.ID)
 		buttons()
-		go worker(ctx, current)
+		go worker(ctx, current, repair)
 	case 5:
 		if cancel != nil {
 			cancel()

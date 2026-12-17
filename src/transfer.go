@@ -64,7 +64,7 @@ func (b *Batch) check(ctx context.Context, want Inventory) (Inventory, error) {
 	}
 }
 
-func (b *Batch) upload(ctx context.Context, pending []string, missingOnly bool) error {
+func (b *Batch) upload(ctx context.Context, pending []string) error {
 	if len(pending) == 0 {
 		return errors.New("空补传清单")
 	}
@@ -73,7 +73,7 @@ func (b *Batch) upload(ctx context.Context, pending []string, missingOnly bool) 
 		return err
 	}
 	if b.V1 != nil {
-		return b.uploadV1(ctx, pending, missingOnly)
+		return b.uploadV1(ctx, pending, false)
 	}
 	args := []string{"cp", b.Source, b.target(), "-r", "--force", "-j", "5", "--parallel=8",
 		"--files-from-raw", list, "--checkpoint-dir", b.path("checkpoints"),
@@ -83,18 +83,64 @@ func (b *Batch) upload(ctx context.Context, pending []string, missingOnly bool) 
 	return err
 }
 
-func (b *Batch) run(ctx context.Context) error {
+func (b *Batch) prepareUpload(ctx context.Context) (Inventory, error) {
 	if err := b.prepare(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	want, err := b.manifest(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, dir := range []string{"checkpoints", "reports"} {
 		if err = os.MkdirAll(b.path(dir), 0700); err != nil {
-			return err
+			return nil, err
 		}
+	}
+	return want, nil
+}
+
+func (b *Batch) verifyRemote(ctx context.Context, want Inventory) (Inventory, []string, error) {
+	b.LastDiff = Diff{}
+	got, err := b.check(ctx, want)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = b.stable(ctx); err != nil {
+		return nil, nil, err
+	}
+	report, pending := b.compare(got, want)
+	b.Log.record(entry{Event: "diff", Matched: report.Matched, Total: len(b.Files), Missing: len(report.Missing), WrongSize: len(report.SizeMismatch)})
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = save(b.path("diff.json"), data); err != nil {
+		return nil, nil, err
+	}
+	b.LastDiff = report
+	return got, pending, nil
+}
+
+func (b *Batch) markVerified() error {
+	receipt, err := json.MarshalIndent(struct {
+		VerifiedUTC  time.Time
+		Destination  string
+		Files        int
+		Verification string
+	}{time.Now().UTC(), b.uri(), len(b.Files), "relative-path-and-byte-size"}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = save(b.path("pending.txt"), nil); err != nil {
+		return err
+	}
+	return save(b.path("verified.json"), receipt)
+}
+
+func (b *Batch) run(ctx context.Context) error {
+	want, err := b.prepareUpload(ctx)
+	if err != nil {
+		return err
 	}
 	// A verified batch is read-only on subsequent checks.
 	_, err = os.Stat(b.path("verified.json"))
@@ -149,34 +195,16 @@ func (b *Batch) run(ctx context.Context) error {
 	var lastError error
 	attempts, manifests := 0, 0
 	for {
-		got, err := b.check(ctx, want)
+		got, pending, err := b.verifyRemote(ctx, want)
 		if err != nil {
 			return err
 		}
-		if err = b.stable(ctx); err != nil {
-			return err
-		}
-		report, pending := b.compare(got, want)
-		b.Log.record(entry{Event: "diff", Matched: report.Matched, Total: len(b.Files), Missing: len(report.Missing), WrongSize: len(report.SizeMismatch)})
-		diff, _ := json.MarshalIndent(report, "", "  ")
-		if err = save(b.path("diff.json"), diff); err != nil {
-			return err
-		}
+		report := b.LastDiff
 		if len(pending) == 0 {
-			receipt, _ := json.MarshalIndent(struct {
-				VerifiedUTC  time.Time
-				Destination  string
-				Files        int
-				Verification string
-			}{
-				time.Now().UTC(), b.uri(), len(b.Files), "relative-path-and-byte-size"}, "", "  ")
-			if err = save(b.path("pending.txt"), nil); err != nil {
-				return err
-			}
-			return save(b.path("verified.json"), receipt)
+			return b.markVerified()
 		}
 		if sealed {
-			return errors.New("曾通过的批次出现差异，请查看 diff.json，未写入云端")
+			return fmt.Errorf("只读复核发现缺失 %d 个、大小不同 %d 个。详情见 diff.json", len(report.Missing), len(report.SizeMismatch))
 		}
 		if len(got) == 0 && !b.Adopt {
 			if acknowledged || attempts > 0 {
@@ -225,7 +253,7 @@ func (b *Batch) run(ctx context.Context) error {
 		attempts++
 		b.Show(fmt.Sprintf("传输第 %d / 4 轮", attempts), summary)
 		b.Log.record(entry{Event: "transfer", Round: attempts, Total: len(pending)})
-		lastError = b.upload(ctx, pending, len(pending) == len(report.Missing))
+		lastError = b.upload(ctx, pending)
 		if lastError != nil && ctx.Err() == nil {
 			b.Log.note("传输进程异常", lastError.Error())
 		}

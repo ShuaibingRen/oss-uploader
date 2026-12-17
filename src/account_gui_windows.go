@@ -55,9 +55,9 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 						_, err = c.Run(ctx, "api", "list-objects-v2", "--bucket", a.bucketName(), "--prefix", a.rootPrefix(), "--max-keys", "1", "--output-format", "xml")
 					}
 					if err != nil {
-						events <- update{"连接测试失败", err.Error(), true}
+						events <- update{phase: "连接测试失败", detail: err.Error(), done: true}
 					} else {
-						events <- update{"连接测试通过", "可列举授权目录。上传时按文件大小核验。", true}
+						events <- update{phase: "连接测试通过", detail: "可列举授权目录。上传时按文件大小核验。", done: true}
 					}
 				}()
 			} else {

@@ -33,7 +33,7 @@ var stages = map[string]string{
 	"未通过核验": "failed", "传输核验通过": "verified", "执行上传": "transfer",
 	"传输进程异常": "transfer_error", "核验差异": "diff",
 }
-var errorLabels = []string{"AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "SecurityTokenExpired", "RequestTimeTooSkewed", "NoSuchBucket", "NoSuchUpload", "InvalidPart", "timeout", "connection reset", "connection refused", "no such host", "region must be set", "exit status", "同名云端目录", "云端存在清单外对象", "云端清单与本机不同", "云端批次缺少匹配的清单", "文件数量已变化", "源文件已变化", "空图像文件", "文件仍在写入", "OSS 分页", "ossutil.exe", "拒绝访问", "Access is denied", "disk full", "no space left", "网络", "目录中没有文件"}
+var errorLabels = []string{"AccessDenied", "FileAlreadyExists", "InvalidAccessKeyId", "SignatureDoesNotMatch", "SecurityTokenExpired", "RequestTimeTooSkewed", "NoSuchBucket", "NoSuchUpload", "InvalidPart", "timeout", "connection reset", "connection refused", "no such host", "region must be set", "exit status", "同名云端目录", "云端存在清单外对象", "云端清单与本机不同", "云端批次缺少匹配的清单", "文件数量已变化", "源文件已变化", "空图像文件", "文件仍在写入", "OSS 分页", "ossutil.exe", "拒绝访问", "Access is denied", "disk full", "no space left", "网络", "目录中没有文件"}
 
 func labelError(detail string) string {
 	for _, token := range errorLabels {

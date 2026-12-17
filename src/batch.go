@@ -166,13 +166,14 @@ func (t Task) stable(ctx context.Context) error {
 type Status func(string, string) // phase, detail
 type Batch struct {
 	Task
-	Dir     string
-	CLI     Runner
-	Show    Status
-	Wait    time.Duration
-	Log     *journal
-	V1      Runner
-	Approve func(context.Context, Diff) bool
+	Dir      string
+	CLI      Runner
+	Show     Status
+	Wait     time.Duration
+	Log      *journal
+	V1       Runner
+	Approve  func(context.Context, Diff) bool
+	LastDiff Diff
 }
 
 func (b *Batch) path(name string) string { return filepath.Join(b.Dir, name) }

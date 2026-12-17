@@ -63,21 +63,23 @@ func legacyConfig(filename string) (bool, string) {
 
 // v1 lacks --files-from-raw. Collapse fully pending subtrees into one cp -r.
 // Sparse repairs use exact paths. Never include a matched file in a repair.
-func (b *Batch) uploadV1(ctx context.Context, pending []string, missingOnly bool) error {
+func (b *Batch) uploadV1(ctx context.Context, pending []string, repair bool) error {
 	counts := map[string]int{}
-	tally := func(name string, n int) {
-		for dir := path.Dir(name); ; dir = path.Dir(dir) {
-			counts[dir] += n
-			if dir == "." {
-				break
+	if !repair {
+		tally := func(name string, n int) {
+			for dir := path.Dir(name); ; dir = path.Dir(dir) {
+				counts[dir] += n
+				if dir == "." {
+					break
+				}
 			}
 		}
-	}
-	for _, f := range b.Files {
-		tally(f.Path, 1)
-	}
-	for _, name := range pending {
-		tally(name, -1)
+		for _, f := range b.Files {
+			tally(f.Path, 1)
+		}
+		for _, name := range pending {
+			tally(name, -1)
+		}
 	}
 	done := map[string]bool{}
 	for _, name := range pending {
@@ -85,7 +87,7 @@ func (b *Batch) uploadV1(ctx context.Context, pending []string, missingOnly bool
 			return ctx.Err()
 		}
 		group := name
-		for dir := path.Dir(name); counts[dir] == 0; dir = path.Dir(dir) {
+		for dir := path.Dir(name); !repair && counts[dir] == 0; dir = path.Dir(dir) {
 			group = dir
 			if dir == "." {
 				break
@@ -107,6 +109,9 @@ func (b *Batch) uploadV1(ctx context.Context, pending []string, missingOnly bool
 		args := []string{"cp", local, dest, "-f", "-j", "5", "--parallel=8", "--disable-crc64", "--disable-all-symlink", "--disable-dir-object", "--checkpoint-dir", b.path("checkpoints"), "--output-dir", b.path("reports"), "--retry-times", "5"}
 		if recursive {
 			args = append(args, "-r")
+		}
+		if repair {
+			args = append(args, "--meta", "x-oss-forbid-overwrite:true")
 		}
 		// The validated plan supplies the incremental behavior without HEAD requests.
 		if _, err := b.V1.Run(ctx, args...); err != nil {

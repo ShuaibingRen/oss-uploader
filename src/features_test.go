@@ -89,14 +89,12 @@ func TestTransferFlags(t *testing.T) {
 	b := Batch{Dir: t.TempDir()}
 	c := new(capture)
 	b.CLI = c
-	for _, miss := range []bool{true, false} {
-		if err := b.upload(context.Background(), []string{"one"}, miss); err != nil {
-			t.Fatal(err)
-		}
-		a := c.commands[len(c.commands)-1]
-		if !slices.Contains(a, "-r") || !slices.Contains(a, "--parallel=8") || !slices.Contains(a, "-j") || a[slices.Index(a, "-j")+1] != "5" || slices.Contains(a, "-u") || a[slices.Index(a, "--checkpoint-dir")+1] != b.path("checkpoints") {
-			t.Fatal(a)
-		}
+	if err := b.upload(context.Background(), []string{"one"}); err != nil {
+		t.Fatal(err)
+	}
+	a := c.commands[len(c.commands)-1]
+	if !slices.Contains(a, "-r") || !slices.Contains(a, "--parallel=8") || !slices.Contains(a, "-j") || a[slices.Index(a, "-j")+1] != "5" || slices.Contains(a, "-u") || a[slices.Index(a, "--checkpoint-dir")+1] != b.path("checkpoints") {
+		t.Fatal(a)
 	}
 }
 func TestLog(t *testing.T) {

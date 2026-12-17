@@ -28,7 +28,7 @@ type CLI struct {
 }
 
 var progressPattern = regexp.MustCompile(`[0-9.]+%[^\r\n\x1b]{0,100}`)
-var codePattern = regexp.MustCompile(`(?i)AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|SecurityTokenExpired|RequestTimeTooSkewed|NoSuchBucket|NoSuchUpload|InvalidPart|timeout|connection reset|connection refused|no such host|region must be set|profile[^\r\n]{0,40}not found`)
+var codePattern = regexp.MustCompile(`(?i)AccessDenied|FileAlreadyExists|InvalidAccessKeyId|SignatureDoesNotMatch|SecurityTokenExpired|RequestTimeTooSkewed|NoSuchBucket|NoSuchUpload|InvalidPart|timeout|connection reset|connection refused|no such host|region must be set|profile[^\r\n]{0,40}not found`)
 
 type progressWriter struct {
 	last time.Time
@@ -107,31 +107,28 @@ type listing struct {
 }
 
 func (b *Batch) list(ctx context.Context) (Inventory, error) {
+	objects, err := b.listObjects(ctx, b.prefix())
+	if _, exists := objects[""]; exists {
+		return nil, errors.New("OSS 对象信息异常")
+	}
+	return objects, err
+}
+
+func (b *Batch) listObjects(ctx context.Context, prefix string) (Inventory, error) {
 	inv := make(Inventory)
 	seen := map[string]bool{}
 	token := ""
 	for {
-		args := []string{"api", "list-objects-v2", "--bucket", b.bucketName(), "--prefix", b.prefix(), "--max-keys", "1000", "--output-format", "xml"}
-		if token != "" {
-			args = append(args, "--continuation-token", token)
-		}
-		data, err := b.CLI.Run(ctx, args...)
+		page, err := b.listPage(ctx, prefix, token)
 		if err != nil {
 			return nil, err
 		}
-		var page listing
-		if err = xml.Unmarshal(data, &page); err != nil {
-			return nil, fmt.Errorf("无法解析 OSS 列表 %w", err)
-		}
-		if page.Name != b.bucketName() || page.Prefix != b.prefix() || page.KeyCount == nil || *page.KeyCount != len(page.Contents) {
-			return nil, errors.New("OSS 列表范围或数量不一致")
-		}
 		for _, item := range page.Contents {
-			k, ok := strings.CutPrefix(item.Key, b.prefix())
-			if !ok || k == "" || item.Size == nil || *item.Size < 0 {
+			k, ok := strings.CutPrefix(item.Key, prefix)
+			if !ok || item.Size == nil || *item.Size < 0 {
 				return nil, errors.New("OSS 对象信息异常")
 			}
-			if strings.HasSuffix(k, "/") && *item.Size == 0 {
+			if strings.HasSuffix(item.Key, "/") && k != "" && *item.Size == 0 {
 				continue
 			}
 			if _, ok := inv[k]; ok {
@@ -148,6 +145,25 @@ func (b *Batch) list(ctx context.Context) (Inventory, error) {
 		}
 		seen[token] = true
 	}
+}
+
+func (b *Batch) listPage(ctx context.Context, prefix, token string) (listing, error) {
+	args := []string{"api", "list-objects-v2", "--bucket", b.bucketName(), "--prefix", prefix, "--max-keys", "1000", "--output-format", "xml"}
+	if token != "" {
+		args = append(args, "--continuation-token", token)
+	}
+	data, err := b.CLI.Run(ctx, args...)
+	if err != nil {
+		return listing{}, err
+	}
+	var page listing
+	if err = xml.Unmarshal(data, &page); err != nil {
+		return listing{}, fmt.Errorf("无法解析 OSS 列表 %w", err)
+	}
+	if page.Name != b.bucketName() || page.Prefix != prefix || page.KeyCount == nil || *page.KeyCount != len(page.Contents) {
+		return listing{}, errors.New("OSS 列表范围或数量不一致")
+	}
+	return page, nil
 }
 
 // A task-specific control key can be verified using ListObjects alone.
