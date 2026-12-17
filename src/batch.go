@@ -31,6 +31,7 @@ type Task struct {
 	Control             string `json:",omitempty"`
 	Engine              string `json:",omitempty"`
 	Folder              string `json:",omitempty"` // destination suffix, empty on legacy batch-ID tasks
+	Workflow            bool   `json:",omitempty"` // created with explicit upload and verification stages
 	Files               []File
 }
 
@@ -81,7 +82,7 @@ func newTask(src, profile string) (Task, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return Task{}, err
 	}
-	task := Task{ID: fmt.Sprintf("HB-%s-%x", time.Now().Format("20060102-150405"), nonce), Source: src, Profile: profile, Folder: name}
+	task := Task{ID: fmt.Sprintf("HB-%s-%x", time.Now().Format("20060102-150405"), nonce), Source: src, Profile: profile, Folder: name, Workflow: true}
 	task.Control = "manifest." + task.ID + ".csv"
 	return task, nil
 }
@@ -171,7 +172,6 @@ type Batch struct {
 	Show     Status
 	Wait     time.Duration
 	Log      *journal
-	Approve  func(context.Context, Diff) bool
 	LastDiff Diff
 }
 
@@ -224,7 +224,10 @@ func (b *Batch) prepare(ctx context.Context) error {
 	return save(b.path("task.json"), data)
 }
 
-type Object struct{ Size int64 }
+type Object struct {
+	Size               int64
+	ETag, LastModified string
+}
 type Inventory map[string]Object
 
 // Metadata only. Never open a source image. Keep a V1 manifest byte-for-byte
@@ -238,7 +241,7 @@ func (b *Batch) manifest(ctx context.Context) (Inventory, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		inv[b.dataPrefix()+f.Path] = Object{f.Size}
+		inv[b.dataPrefix()+f.Path] = Object{Size: f.Size}
 		w.Write([]string{f.Path, fmt.Sprint(f.Size), filepath.Base(b.Source), b.ID})
 	}
 	w.Flush()
@@ -254,7 +257,7 @@ func (b *Batch) manifest(ctx context.Context) (Inventory, error) {
 			return nil, err
 		}
 	}
-	inv[b.manifestKey()] = Object{int64(len(data))}
+	inv[b.manifestKey()] = Object{Size: int64(len(data))}
 	if err := save(path, data); err != nil {
 		return nil, err
 	}

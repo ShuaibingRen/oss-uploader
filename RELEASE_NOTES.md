@@ -1,5 +1,7 @@
-Oss Uploader now ships and uses only ossutil 2.4.1. Data uploads, missing-file repairs and selected replacements use its default streaming CRC64 checks. A reported CRC64 mismatch fails the transfer. Read-only rechecks still compare file paths and byte counts.
+Oss Uploader 1.5.0 introduces a guided Windows workflow for upload, verification, and handoff. The destination shows a fixed OSS prefix beside an editable suffix for new tasks. Account configuration and the update download page are available from the menu.
 
-Existing tasks first reconcile completed OSS objects and skip matching files. Files interrupted under ossutil 1.7.19 restart under 2.4.1. Resuming a 2.4.1 multipart upload requires ListParts permission to reuse uploaded parts. With upload and object-list permissions alone, the unfinished file can restart and the rest of the batch continues normally.
+New batches automatically fill missing files and retry size anomalies when the destination object can be attributed to the current batch. Historical tasks and previously populated destinations start with read-only verification. If repair is needed, review paths and byte counts and confirm the batch once. The application rechecks approved objects before writing and verifies the entire batch afterward.
 
-Validation covers CRC failures in single-request and multipart uploads, restricted-permission resume, the existing 2.4.1 checkpoint path, legacy task records and the single-binary installation package.
+Once verification passes, generate and copy a handoff summary with the OSS path, task ID, file count, and verification time. It can be sent to the reviewer using the usual communication channel.
+
+The package continues to use ossutil 2.4.1 and the existing Windows account, task, checkpoint, and log directories.

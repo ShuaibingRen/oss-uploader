@@ -22,9 +22,8 @@ type sizeDifference struct {
 	LocalBytes, RemoteBytes int64
 }
 
-func (b *Batch) compare(got, want Inventory) (Diff, []string) {
+func (b *Batch) compare(got, want Inventory) Diff {
 	var report Diff
-	var pending []string
 	for _, f := range b.Files {
 		key := b.dataPrefix() + f.Path
 		have, ok := got[key]
@@ -36,9 +35,7 @@ func (b *Batch) compare(got, want Inventory) (Diff, []string) {
 			report.SizeDetails = append(report.SizeDetails, sizeDifference{Path: f.Path, LocalBytes: want[key].Size, RemoteBytes: have.Size})
 		default:
 			report.Matched++
-			continue
 		}
-		pending = append(pending, f.Path)
 	}
 	for key := range got {
 		if _, ok := want[key]; !ok {
@@ -46,7 +43,7 @@ func (b *Batch) compare(got, want Inventory) (Diff, []string) {
 		}
 	}
 	sort.Strings(report.RemoteOnly)
-	return report, pending
+	return report
 }
 func (b *Batch) pause(ctx context.Context, n int, reason string) error {
 	d := b.Wait << n
@@ -59,9 +56,13 @@ func (b *Batch) pause(ctx context.Context, n int, reason string) error {
 	}
 }
 func (b *Batch) check(ctx context.Context, want Inventory) (Inventory, error) {
+	return b.checkInventory(ctx, func(ctx context.Context) (Inventory, error) { return b.inspect(ctx, want) })
+}
+
+func (b *Batch) checkInventory(ctx context.Context, list func(context.Context) (Inventory, error)) (Inventory, error) {
 	for n := 0; ; n++ {
 		b.Show("核对 OSS 路径和字节数", b.uri())
-		got, err := b.inspect(ctx, want)
+		got, err := list(ctx)
 		if err == nil || ctx.Err() != nil || n >= 3 {
 			return got, err
 		}
@@ -99,26 +100,21 @@ func (b *Batch) prepareUpload(ctx context.Context) (Inventory, error) {
 	return want, nil
 }
 
-func (b *Batch) verifyRemote(ctx context.Context, want Inventory) (Inventory, []string, error) {
-	b.LastDiff = Diff{}
-	got, err := b.check(ctx, want)
-	if err != nil {
-		return nil, nil, err
+func (b *Batch) recordVerification(ctx context.Context, got, want Inventory) error {
+	if err := b.stable(ctx); err != nil {
+		return err
 	}
-	if err = b.stable(ctx); err != nil {
-		return nil, nil, err
-	}
-	report, pending := b.compare(got, want)
+	report := b.compare(got, want)
 	b.Log.record(entry{Event: "diff", Matched: report.Matched, Total: len(b.Files), Missing: len(report.Missing), WrongSize: len(report.SizeMismatch)})
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	if err = save(b.path("diff.json"), data); err != nil {
-		return nil, nil, err
+		return err
 	}
 	b.LastDiff = report
-	return got, pending, nil
+	return nil
 }
 
 func (b *Batch) markVerified() error {
@@ -127,7 +123,7 @@ func (b *Batch) markVerified() error {
 		Destination  string
 		Files        int
 		Verification string
-	}{time.Now().UTC(), b.uri(), len(b.Files), "relative-path-and-byte-size"}, "", "  ")
+	}{time.Now().UTC(), b.target(), len(b.Files), "relative-path-and-byte-size"}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -135,137 +131,4 @@ func (b *Batch) markVerified() error {
 		return err
 	}
 	return save(b.path("verified.json"), receipt)
-}
-
-func (b *Batch) run(ctx context.Context) error {
-	want, err := b.prepareUpload(ctx)
-	if err != nil {
-		return err
-	}
-	// A verified batch is read-only on subsequent checks.
-	_, err = os.Stat(b.path("verified.json"))
-	sealed := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	_, err = os.Stat(b.path("manifest.accepted"))
-	acknowledged := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	// Before any remote write, inspect an existing manually uploaded directory.
-	if !b.Adopt && !sealed {
-		got, e := b.list(ctx)
-		if e != nil {
-			return fmt.Errorf("无法读取接收目录，请核实配置或稍后继续 %w", e)
-		}
-		foreign := false
-		for key := range got {
-			if _, ok := want[key]; !ok {
-				foreign = true
-				break
-			}
-		}
-		_, ours := got[b.manifestKey()]
-		if len(got) > 0 && (!ours || foreign) {
-			report, _ := b.compare(got, want)
-			data, _ := json.MarshalIndent(report, "", "  ")
-			if e = save(b.path("diff.json"), data); e != nil {
-				return e
-			}
-			if b.Approve == nil || !b.Approve(ctx, report) {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return errors.New("未确认接管已有目录，云端未写入")
-			}
-			if e = b.stable(ctx); e != nil {
-				return e
-			}
-			b.Adopt = true
-			data, e = json.Marshal(b.Task)
-			if e != nil {
-				return e
-			}
-			if e = save(b.path("task.json"), data); e != nil {
-				return e
-			}
-		}
-	}
-	var lastError error
-	attempts, manifests := 0, 0
-	for {
-		got, pending, err := b.verifyRemote(ctx, want)
-		if err != nil {
-			return err
-		}
-		report := b.LastDiff
-		if len(pending) == 0 {
-			return b.markVerified()
-		}
-		if sealed {
-			return fmt.Errorf("只读复核发现缺失 %d 个、大小不同 %d 个。详情见 diff.json", len(report.Missing), len(report.SizeMismatch))
-		}
-		if len(got) == 0 && !b.Adopt {
-			if acknowledged || attempts > 0 {
-				return errors.New("已上传的清单消失，停止写入")
-			}
-			if manifests >= 4 {
-				return fmt.Errorf("清单提交失败，请核查授权和连接 (%v)", lastError)
-			}
-			if manifests > 0 {
-				if err = b.pause(ctx, manifests-1, "清单未到达"); err != nil {
-					return err
-				}
-			}
-			b.Show("提交批次清单", fmt.Sprintf("%d 个文件", len(b.Files)))
-			_, lastError = b.CLI.Run(ctx, "api", "put-object", "--bucket", b.bucketName(), "--key", b.prefix()+b.manifestKey(), "--metadata", "huabio-task="+b.ID, "--body", "file://"+b.path("manifest.csv"), "--forbid-overwrite", "--retry-times", "5")
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			manifests++
-			continue
-		}
-		if !acknowledged && !b.Adopt {
-			if err = save(b.path("manifest.accepted"), []byte(b.ID)); err != nil {
-				return err
-			}
-			acknowledged = true
-		}
-		if len(report.Missing) == 0 {
-			return b.repairDifferences()
-		}
-		summary := fmt.Sprintf("已核对 %d / %d，缺失 %d，大小异常 %d", report.Matched, len(b.Files), len(report.Missing), len(report.SizeMismatch))
-		if attempts >= 4 {
-			if lastError != nil {
-				return fmt.Errorf("%s，%w", summary, lastError)
-			}
-			return errors.New(summary + "，请检查报告并继续")
-		}
-		if attempts > 0 {
-			if lastError != nil {
-				summary += " · " + lastError.Error()
-			}
-			if err = b.pause(ctx, attempts-1, summary); err != nil {
-				return err
-			}
-			if err = b.stable(ctx); err != nil {
-				return err
-			}
-		}
-		attempts++
-		b.Show(fmt.Sprintf("传输第 %d / 4 轮", attempts), summary)
-		b.Log.record(entry{Event: "transfer", Round: attempts, Total: len(report.Missing)})
-		lastError = b.upload(ctx, report.Missing)
-		if errors.Is(lastError, errTransferCRC) {
-			return lastError
-		}
-		if lastError != nil && ctx.Err() == nil {
-			b.Log.note("传输进程异常", lastError.Error())
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// Even a failed cp can have completed some files. Reconcile before every retry.
-	}
 }

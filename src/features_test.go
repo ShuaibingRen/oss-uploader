@@ -33,10 +33,11 @@ func TestFolderCollision(t *testing.T) {
 	f.Unlock()
 	b.Task, _ = newTask(b.Source, "")
 	b.Dir = filepath.Join(filepath.Dir(b.Dir), b.ID)
-	for i := 0; i < 2; i++ {
-		if b.run(context.Background()) == nil {
-			t.Fatal("collision accepted")
-		}
+	if err := b.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ready, readOnly, err := b.verificationMode(); !ready || !readOnly || err != nil {
+		t.Fatal("same destination must take the read-only path", err)
 	}
 	f.Lock()
 	defer f.Unlock()
@@ -166,9 +167,6 @@ func TestUpdate(t *testing.T) {
 	}
 	if _, err := selectedVersion(dir, hex.EncodeToString(pub)); err == nil {
 		t.Fatal("missing binary accepted")
-	}
-	if err := rollback(dir); err != nil {
-		t.Fatal(err)
 	}
 	r.Version = "2.0.0"
 	doc, _ = json.Marshal(r)

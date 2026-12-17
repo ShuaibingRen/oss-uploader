@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -12,7 +13,7 @@ import (
 var accountWindow uintptr
 var accountFields [7]uintptr
 var accountLegacyUpdateURL string
-var accountLogLevel uintptr
+var accountLogLevel, accountCLIProfile uintptr
 
 func accountControl(class, text string, style uintptr, x, y, w, h, id int) uintptr {
 	return call("CreateWindowExW", 0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(text))), style|0x50000000, uintptr(x), uintptr(y), uintptr(w), uintptr(h), accountWindow, uintptr(id), instance, 0)
@@ -25,6 +26,16 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 			call("DestroyWindow", h)
 			return 0
 		}
+		if id == 4 && accountCLIProfile != 0 {
+			newTaskProfile = strings.TrimSpace(get(accountCLIProfile))
+			if current.ID != "" && len(current.Files) == 0 {
+				current.Profile = newTaskProfile
+			}
+			call("DestroyWindow", h)
+			set(phase, "已选择 ossutil 配置")
+			set(detail, "此配置用于本次打开软件期间新建的任务。")
+			return 0
+		}
 		if id == 1 || id == 3 {
 			a := Account{AccessKeyID: get(accountFields[0]), Secret: get(accountFields[1]), Token: get(accountFields[2]), Region: get(accountFields[3]), Endpoint: get(accountFields[4]), Bucket: get(accountFields[5]), Prefix: get(accountFields[6]), UpdateURL: accountLegacyUpdateURL}
 			a.LogLevel = "info"
@@ -35,6 +46,7 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 				prompt(err.Error(), 48)
 				return 0
 			}
+			newTaskProfile = ""
 			if current.ID != "" && len(current.Files) == 0 {
 				current.Profile = ""
 				current.Bucket = a.bucketName()
@@ -69,7 +81,7 @@ func accountProc(h, msg, w, l uintptr) uintptr {
 	case 0x10:
 		call("DestroyWindow", h)
 	case 2:
-		accountWindow = 0
+		accountWindow, accountCLIProfile = 0, 0
 		enable(win, true)
 		call("SetForegroundWindow", win)
 	default:
@@ -89,7 +101,12 @@ func showAccount() {
 		Menu, Name                         *uint16
 	}{Proc: syscall.NewCallback(accountProc), Instance: instance, Cursor: call("LoadCursorW", 0, 32512), Background: 16, Name: wide("HuabioAccount")}
 	call("RegisterClassW", uintptr(unsafe.Pointer(&cls)))
-	accountWindow = call("CreateWindowExW", 1, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(wide("Oss Uploader 账号配置"))), 0xca0000, 0x80000000, 0x80000000, 718, 553, win, 0, instance, 0)
+	namedProfile := cliProfileAvailable()
+	height, buttonY := uintptr(553), 448
+	if namedProfile {
+		height, buttonY = 601, 496
+	}
+	accountWindow = call("CreateWindowExW", 1, uintptr(unsafe.Pointer(cls.Name)), uintptr(unsafe.Pointer(wide("Oss Uploader 账号配置"))), 0xca0000, 0x80000000, 0x80000000, 718, height, win, 0, instance, 0)
 	if accountWindow == 0 {
 		prompt("无法打开配置窗口", 48)
 		return
@@ -127,9 +144,17 @@ func showAccount() {
 	send(accountLogLevel, 0x14e, selected, 0)
 	h = accountControl("STATIC", "上传诊断包保留文件路径，凭证和签名会脱敏。", 0, 20, 392, 650, 30, 0)
 	send(h, 0x30, font, 1)
+	if namedProfile {
+		h = accountControl("STATIC", "ossutil 配置名称", 0, 20, 441, 185, 28, 0)
+		send(h, 0x30, font, 1)
+		accountCLIProfile = accountControl("EDIT", newTaskProfile, 0x00810080, 210, 436, 310, 28, 31)
+		send(accountCLIProfile, 0x30, font, 1)
+		h = accountControl("BUTTON", "使用 CLI 配置", 0x10000, 535, 432, 140, 36, 4)
+		send(h, 0x30, font, 1)
+	}
 	for i, label := range []string{"保存", "保存并测试", "取消"} {
 		ids := []int{1, 3, 2}
-		h := accountControl("BUTTON", label, 0x10000, 290+i*130, 448, 120, 36, ids[i])
+		h := accountControl("BUTTON", label, 0x10000, 290+i*130, buttonY, 120, 36, ids[i])
 		send(h, 0x30, font, 1)
 	}
 	enable(win, false)

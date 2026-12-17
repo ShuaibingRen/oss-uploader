@@ -4,39 +4,66 @@ package main
 
 import (
 	"runtime"
-	"slices"
+	"strings"
 	"testing"
-	"unsafe"
 )
 
-func TestReplacementCheckboxes(t *testing.T) {
+func TestRepairPreviewShowsBothActions(t *testing.T) {
+	plan := &repairPlan{Diff: Diff{
+		Missing:     []string{"实验/缺失.vsi"},
+		SizeDetails: []sizeDifference{{"实验/异常.vsi", 800, 200}},
+		RemoteOnly:  []string{"other.vsi"},
+	}}
+	preview := repairPreviewText(plan)
+	for _, want := range []string{"实验/缺失.vsi", "实验/异常.vsi", "本地 800 字节", "云端 200 字节", "仅云端存在 1 个"} {
+		if !strings.Contains(preview, want) {
+			t.Errorf("preview omitted %q: %s", want, preview)
+		}
+	}
+}
+
+func TestWorkflowButtonsFollowCompletedSteps(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if !initializeListView() {
-		t.Fatal("could not initialize Windows list-view controls")
+	class := wide("STATIC")
+	win = call("CreateWindowExW", 0, ptr(class), 0, 0xca0000, 0, 0, 778, 748, 0, 0, 0, 0)
+	runtime.KeepAlive(class)
+	if win == 0 {
+		t.Fatal("could not create a hidden test window")
 	}
-	parentClass := wide("STATIC")
-	host := call("CreateWindowExW", 0, ptr(parentClass), 0, 0x80000000, 0, 0, 700, 400, 0, 0, 0, 0)
-	runtime.KeepAlive(parentClass)
-	if host == 0 {
-		t.Fatal("could not create test window")
+	defer call("DestroyWindow", win)
+	base = t.TempDir()
+	layout()
+	enabled := func(h uintptr) bool { return call("IsWindowEnabled", h) != 0 }
+	shown := func(h uintptr) bool {
+		return call("GetWindowLongW", h, ^uintptr(15))&0x10000000 != 0 // GWL_STYLE, WS_VISIBLE
 	}
-	defer call("DestroyWindow", host)
-	listClass := wide("SysListView32")
-	list := call("CreateWindowExW", 0, ptr(listClass), 0, 0x40000001, 0, 0, 690, 320, host, 0, 0, 0)
-	runtime.KeepAlive(listClass)
-	rows := []sizeDifference{{"keep.bin", 4, 1}, {"实验/替换.bin", 8, 2}}
-	if list == 0 || !fillReplacementList(list, rows) {
-		t.Fatal("could not load replacement rows in the Windows list view")
+
+	current = Task{ID: "HB-20260101-000000-0000000000000001", Folder: "test"}
+	display()
+	if !enabled(start) || enabled(verifyBtn) || enabled(receiptBtn) || shown(repairBtn) || shown(copyBtn) {
+		t.Fatal("incorrect action gates before uploading")
 	}
-	if len(selectedReplacementFiles(list, rows)) != 0 {
-		t.Fatal("replacement rows checked by default")
+
+	uploadReady = true
+	buttons()
+	if enabled(start) || !enabled(verifyBtn) || enabled(receiptBtn) || shown(repairBtn) || shown(copyBtn) {
+		t.Fatal("incorrect action gates after uploading")
 	}
-	const setItemState, imageMask, checked = 0x102b, 0xf000, 0x2000
-	item := replacementListItem{StateMask: imageMask, State: checked}
-	send(list, setItemState, 1, uintptr(unsafe.Pointer(&item)))
-	runtime.KeepAlive(&item)
-	if selected := selectedReplacementFiles(list, rows); !slices.Equal(selected, []string{"实验/替换.bin"}) {
-		t.Fatalf("checkbox selection returned %v", selected)
+
+	approvedPlan = &repairPlan{Diff: Diff{Missing: []string{"test.bin"}}}
+	buttons()
+	if !shown(repairBtn) || enabled(receiptBtn) || shown(copyBtn) {
+		t.Fatal("verification differences should only unlock repair")
+	}
+	approvedPlan = nil
+	receipt = &acceptance{TaskID: current.ID, Destination: current.target(), Files: 1}
+	buttons()
+	if !enabled(receiptBtn) || shown(copyBtn) {
+		t.Fatal("copy must wait for summary generation")
+	}
+	action(13, 0)
+	if enabled(receiptBtn) || !shown(copyBtn) || !strings.Contains(get(logBox), current.target()) {
+		t.Fatal("generated summary was not presented and available for copying")
 	}
 }

@@ -108,6 +108,7 @@ func TestContinueLegacyEngineTaskWithV2(t *testing.T) {
 	complete := []byte("kept")
 	pending := bytes.Repeat([]byte("parts"), 1<<20)
 	b, f := setup(t, map[string][]byte{"complete.txt": complete, "unfinished.ets": pending})
+	b.Workflow = false
 	b.Engine = "1.7.19"
 	if err := b.prepare(ctx); err != nil {
 		t.Fatal(err)
@@ -134,7 +135,11 @@ func TestContinueLegacyEngineTaskWithV2(t *testing.T) {
 	f.Unlock()
 	b.Task = readTaskForTest(t, b.path("task.json"))
 	b.CLI = smallParts{b.CLI}
-	if err := b.run(ctx); err != nil {
+	plan, err := b.stageVerify(ctx, nil)
+	if err == nil || plan == nil {
+		t.Fatalf("legacy resume must first show a read-only difference: %v", err)
+	}
+	if _, err := b.stageVerify(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
 	if contents, err := os.ReadFile(oldCheckpoint); err != nil || !bytes.Equal(contents, legacy) {

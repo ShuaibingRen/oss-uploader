@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var appVersion = "1.4.0"
+var appVersion = "1.5.0"
 
 const cliDigest = "400d8191e705edb4146ac7692f8398fc939c182b81943532c304bb7dcd577549"
 
@@ -87,7 +87,4 @@ func selectedVersion(dir, key string) (string, error) {
 		return "", err
 	}
 	return path, nil
-}
-func rollback(dir string) error {
-	return os.Rename(activePath(dir), filepath.Join(dir, "HuabioUploader.previous.json"))
 }

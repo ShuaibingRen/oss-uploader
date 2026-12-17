@@ -95,8 +95,8 @@ type listing struct {
 	Name, Prefix, IsTruncated, NextContinuationToken string
 	KeyCount                                         *int
 	Contents                                         []struct {
-		Key  string
-		Size *int64
+		Key, ETag, LastModified string
+		Size                    *int64
 	}
 }
 
@@ -128,7 +128,7 @@ func (b *Batch) listObjects(ctx context.Context, prefix string) (Inventory, erro
 			if _, ok := inv[k]; ok {
 				return nil, errors.New("OSS 分页有重复对象")
 			}
-			inv[k] = Object{Size: *item.Size}
+			inv[k] = Object{Size: *item.Size, ETag: item.ETag, LastModified: item.LastModified}
 		}
 		if page.IsTruncated == "false" {
 			return inv, nil
@@ -171,7 +171,8 @@ func (b *Batch) inspect(ctx context.Context, want Inventory) (Inventory, error) 
 			return nil, fmt.Errorf("云端存在清单外对象，已停止写入 %s", k)
 		}
 	}
-	if got[b.manifestKey()] != want[b.manifestKey()] {
+	manifest, exists := got[b.manifestKey()]
+	if !exists || manifest.Size != want[b.manifestKey()].Size {
 		return nil, errors.New("云端批次缺少匹配的清单，已停止写入")
 	}
 	return got, nil

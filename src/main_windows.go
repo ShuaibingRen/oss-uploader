@@ -68,66 +68,39 @@ func browse() string {
 	return syscall.UTF16ToString(buf[:])
 }
 
-var win, instance, font, heading, history, source, dest, suffix, profile, profileLabel, choose, start, pause, phase, detail, logBox, folder uintptr
-var base, exe, installDir string
-var logs, sendLogs, updateBtn, resetBtn, accountBtn, repairBtn, replaceBtn uintptr
+var win, instance, font, heading, history, source, dest, suffix, suffixLabel, choose uintptr
+var start, pause, phase, detail, logBox, folder, logs, sendLogs uintptr
+var verifyBtn, repairBtn, receiptBtn, copyBtn uintptr
+var stageLabels [3]uintptr
+var base, exe, installDir, newTaskProfile string
 var current Task
 var ids []string
 var cancel context.CancelFunc
-
-type repairOptions struct {
-	missing, sizeMismatch bool
-}
-
-var repairable = make(map[string]repairOptions)
+var activeTransfer transferMode
+var uploadReady, readOnlyBatch, receiptShown bool
+var receipt *acceptance
+var approvedPlan *repairPlan
 
 type transferMode uint8
 
 const (
-	transferNormal transferMode = iota
-	transferMissing
-	transferMismatch
+	transferNone transferMode = iota
+	transferUpload
+	transferVerify
+	transferRepair
 )
 
 type update struct {
 	phase, detail string
 	done          bool
-	diff          *Diff
+	mode          transferMode
+	uploadReady   bool
+	readOnly      bool
+	plan          *repairPlan
+	receipt       *acceptance
 }
 
 var events = make(chan update, 128)
-
-type previewRequest struct {
-	ctx            context.Context
-	source, target string
-	report         Diff
-	repair         bool
-	replacements   []sizeDifference
-	reply          chan previewDecision
-}
-
-var previews = make(chan previewRequest, 1)
-
-type previewDecision struct {
-	approved bool
-	files    []string
-}
-
-func askTransfer(ctx context.Context, t Task, req previewRequest) previewDecision {
-	req.ctx, req.source, req.target = ctx, t.Source, t.target()
-	req.reply = make(chan previewDecision, 1)
-	select {
-	case previews <- req:
-	case <-ctx.Done():
-		return previewDecision{}
-	}
-	select {
-	case decision := <-req.reply:
-		return decision
-	case <-ctx.Done():
-		return previewDecision{}
-	}
-}
 
 var lines []string
 var quit bool
@@ -150,39 +123,69 @@ func makeFont(height int32, weight int) uintptr {
 func layout() {
 	font = makeFont(-16, 400)
 	heading = makeFont(-21, 600)
-	title := label("Oss Uploader", 24, 17, 280, 33)
+	title := label("Oss Uploader", 24, 15, 260, 30)
 	send(title, 0x30, heading, 1)
-	label("v"+appVersion+"    ·    按大小核验", 312, 23, 198, 24)
-	updateBtn = control("BUTTON", "检查更新", 0x10000, 520, 13, 110, 34, 9)
-	resetBtn = control("BUTTON", "回退", 0x10000, 640, 13, 96, 34, 10)
-	label("历史任务", 24, 69, 94, 24)
-	history = control("COMBOBOX", "", 0x210003, 118, 65, 430, 240, 1)
-	choose = control("BUTTON", "选择目录并新建", 0x10000, 560, 61, 176, 34, 20)
-	label("源文件夹", 24, 113, 94, 24)
-	source = control("EDIT", "", 0x00800880, 118, 109, 618, 28, 0)
-	label("上传到", 24, 151, 94, 24)
-	dest = control("EDIT", "", 0x00800880, 118, 147, 618, 28, 0)
-	label("目标后缀", 24, 189, 94, 24)
-	suffix = control("EDIT", "", 0x00810080, 118, 185, 428, 28, 3)
+	label("v"+appVersion, 644, 20, 90, 22)
+	setupMenu()
+
+	label("上传数据", 24, 57, 110, 24)
+	label("任务", 24, 96, 90, 22)
+	history = control("COMBOBOX", "", 0x210003, 118, 91, 430, 220, 1)
+	choose = control("BUTTON", "选择目录并新建", 0x10000, 560, 89, 176, 34, 20)
+	label("源文件夹", 24, 135, 90, 22)
+	source = control("EDIT", "", 0x00810880, 118, 130, 618, 28, 0)
+	label("上传到", 24, 190, 90, 22)
+	label("固定前缀", 118, 164, 400, 22)
+	suffixLabel = label("可编辑后缀", 530, 164, 206, 22)
+	dest = control("EDIT", "", 0x00810880, 118, 186, 402, 28, 0)
+	suffix = control("EDIT", "", 0x00810080, 530, 186, 206, 28, 3)
 	send(suffix, 0xc5, 255, 0)
-	profileLabel = label("配置名", 332, 189, 66, 24)
-	profile = control("EDIT", "", 0x00810080, 404, 185, 142, 28, 0)
-	accountBtn = control("BUTTON", "账号配置 / AK", 0x10000, 560, 181, 176, 34, 21)
-	control("STATIC", "", 0x10, 24, 230, 712, 2, 0)
-	phase = label("等待选择文件夹", 24, 248, 710, 32)
+	control("STATIC", "", 0x10, 24, 229, 712, 2, 0)
+
+	label("上传工作流", 24, 244, 200, 22)
+	stepNames := []string{"1  上传", "2  复核", "3  通知验收人"}
+	stepDetails := []string{"传输时校验 CRC64", "比对相对路径和字节数", "生成摘要，供转发验收"}
+	for i, name := range stepNames {
+		x := 24 + 241*i
+		control("BUTTON", name, 7, x, 271, 230, 112, 0)
+		stageLabels[i] = label("", x+12, 322, 208, 22)
+		label(stepDetails[i], x+12, 295, 208, 22)
+	}
+	start = control("BUTTON", "开始上传", 0x10000, 36, 347, 206, 28, 4)
+	verifyBtn = control("BUTTON", "开始复核", 0x10000, 277, 347, 206, 28, 12)
+	receiptBtn = control("BUTTON", "生成验收摘要", 0x10000, 518, 347, 206, 28, 13)
+
+	label("消息与输出", 24, 401, 150, 24)
+	pause = control("BUTTON", "暂停", 0x10000, 644, 394, 92, 30, 5)
+	phase = label("", 24, 433, 534, 26)
 	send(phase, 0x30, heading, 1)
-	detail = label("新建批次或选择历史任务。按相对路径和字节数核验。", 24, 286, 710, 52)
-	logBox = control("EDIT", "", 0x00a00844, 24, 342, 712, 138, 0)
-	folder = control("BUTTON", "任务目录", 0x10000, 24, 499, 108, 40, 6)
-	logs = control("BUTTON", "本机日志", 0x10000, 142, 499, 110, 40, 7)
-	sendLogs = control("BUTTON", "上传日志", 0x10000, 262, 499, 126, 40, 8)
-	pause = control("BUTTON", "暂停", 0x10000, 426, 499, 120, 40, 5)
-	start = control("BUTTON", "开始上传", 0x10001, 560, 499, 176, 40, 4)
-	repairBtn = control("BUTTON", "补传缺失文件", 0x10000, 382, 548, 168, 34, 11)
-	replaceBtn = control("BUTTON", "重传大小异常文件", 0x10000, 560, 548, 176, 34, 12)
-	label("暂停后可从历史任务继续。", 24, 552, 342, 28)
+	repairBtn = control("BUTTON", "补传 / 重传…", 0x10000, 566, 428, 170, 33, 11)
+	copyBtn = control("BUTTON", "复制摘要", 0x10000, 566, 428, 170, 33, 14)
+	detail = label("", 24, 465, 712, 46)
+	logBox = control("EDIT", "", 0x00a10844, 24, 506, 712, 103, 0)
+	send(logBox, 0xc5, 0x7ffffffe, 0)
+
+	control("STATIC", "", 0x10, 24, 621, 712, 2, 0)
+	label("诊断与日志", 24, 645, 120, 24)
+	folder = control("BUTTON", "任务目录", 0x10000, 148, 637, 112, 36, 6)
+	logs = control("BUTTON", "本机日志", 0x10000, 270, 637, 112, 36, 7)
+	sendLogs = control("BUTTON", "上传日志", 0x10000, 392, 637, 112, 36, 8)
 	showHistory("")
 }
+
+func setupMenu() {
+	menu := call("CreateMenu")
+	addMenuItem(menu, 0, 21, "账号配置")
+	addMenuItem(menu, 0, 9, "检查更新")
+	call("SetMenu", win, menu)
+}
+
+func addMenuItem(menu, flags, id uintptr, text string) {
+	name := wide(text)
+	call("AppendMenuW", menu, flags, id, ptr(name))
+	runtime.KeepAlive(name)
+}
+
 func enable(h uintptr, ok bool) {
 	var n uintptr
 	if ok {
@@ -190,35 +193,84 @@ func enable(h uintptr, ok bool) {
 	}
 	call("EnableWindow", h, n)
 }
+
+func visible(h uintptr, ok bool) {
+	var state uintptr
+	if ok {
+		state = 5
+	}
+	call("ShowWindow", h, state)
+}
+
 func buttons() {
 	free := cancel == nil
-	enable(history, free)
-	enable(choose, free)
-	draft := current.ID != "" && len(current.Files) == 0
-	enable(suffix, free && draft)
-	useProfile := cliProfileAvailable()
-	enable(profile, free && draft && useProfile)
-	if useProfile {
-		call("ShowWindow", profileLabel, 5)
-		call("ShowWindow", profile, 5)
-		call("SetWindowPos", suffix, 0, 0, 0, 202, 28, 0x16)
-	} else {
-		call("ShowWindow", profileLabel, 0)
-		call("ShowWindow", profile, 0)
-		call("SetWindowPos", suffix, 0, 0, 0, 428, 28, 0x16)
+	hasTask := current.ID != ""
+	draft := hasTask && len(current.Files) == 0
+	for _, h := range []uintptr{history, choose} {
+		enable(h, free)
 	}
-	enable(start, free && current.ID != "")
-	enable(repairBtn, free && repairable[current.ID].missing)
-	enable(replaceBtn, free && repairable[current.ID].sizeMismatch)
+	readOnly := uintptr(1)
+	if free && draft {
+		readOnly = 0
+	}
+	send(suffix, 0xcf, readOnly, 0) // EM_SETREADONLY
+	set(suffixLabel, "目标后缀")
+	if free && draft {
+		set(suffixLabel, "可编辑后缀")
+	}
+	enable(start, free && hasTask && !uploadReady)
+	enable(verifyBtn, free && uploadReady)
+	enable(receiptBtn, free && receipt != nil && !receiptShown)
 	enable(pause, !free)
-	enable(folder, current.ID != "")
-	enable(logs, true)
-	enable(sendLogs, free && current.ID != "")
-	enable(updateBtn, free)
-	enable(accountBtn, free)
-	_, err := os.Stat(activePath(installDir))
-	enable(resetBtn, free && err == nil)
+	enable(folder, hasTask)
+	enable(sendLogs, free && hasTask)
+	visible(repairBtn, free && approvedPlan != nil)
+	visible(copyBtn, free && receipt != nil && receiptShown)
+	menu := call("GetMenu", win)
+	var menuFlags uintptr
+	if !free {
+		menuFlags = 1 // MF_GRAYED
+	}
+	for _, id := range []uintptr{9, 21} {
+		call("EnableMenuItem", menu, id, menuFlags)
+	}
+	call("DrawMenuBar", win)
+
+	uploadStatus, verifyStatus, notifyStatus := "待开始", "等待", "等待"
+	uploadButton, verifyButton := "开始上传", "开始复核"
+	if !draft && hasTask {
+		uploadButton = "继续上传"
+	}
+	if uploadReady {
+		uploadStatus, uploadButton, verifyStatus = "通过", "上传完成", "待开始"
+	}
+	if readOnlyBatch {
+		uploadButton, verifyButton = "已载入", "只读复核"
+	}
+	switch activeTransfer {
+	case transferUpload:
+		uploadStatus = "上传中"
+	case transferVerify:
+		verifyStatus = "复核中"
+	case transferRepair:
+		verifyStatus = "修复并复核中"
+	}
+	if approvedPlan != nil {
+		verifyStatus = "有差异"
+	}
+	if receipt != nil {
+		verifyStatus, verifyButton, notifyStatus = "通过", "再次只读复核", "可生成摘要"
+		if receiptShown {
+			notifyStatus = "待发送"
+		}
+	}
+	set(stageLabels[0], uploadStatus)
+	set(stageLabels[1], verifyStatus)
+	set(stageLabels[2], notifyStatus)
+	set(start, uploadButton)
+	set(verifyBtn, verifyButton)
 }
+
 func showHistory(selected string) {
 	send(history, 0x14b, 0, 0)
 	ids = nil
@@ -243,6 +295,9 @@ func showHistory(selected string) {
 	if len(ids) > 0 {
 		send(history, 0x14e, uintptr(idx), 0)
 		selectHistory(idx)
+	}
+	if len(ids) == 0 {
+		display()
 	}
 	buttons()
 }
@@ -271,18 +326,6 @@ func cliProfileAvailable() bool {
 	return hasNamedCLIProfile(filepath.Join(home, ".ossutilconfig"))
 }
 
-func showTarget() {
-	target := current.target()
-	if current.ID == "" {
-		target = ""
-	} else if len(current.Files) == 0 && checkFolder(current.Folder) != nil {
-		target = "oss://" + current.bucketName() + "/" + current.rootPrefix()
-	}
-	set(dest, target)
-	send(dest, 0xb1, 0x7fffffff, 0x7fffffff)
-	send(dest, 0xb7, 0, 0)
-}
-
 func display() {
 	lines = nil
 	set(logBox, "")
@@ -292,22 +335,39 @@ func display() {
 		folderName = current.ID + "/data/"
 	}
 	set(suffix, folderName)
-	showTarget()
-	set(profile, current.Profile)
-	set(phase, "准备上传")
-	set(detail, "核对目标地址后开始。可修改目标后缀，上传时请保持源文件不变。")
-	set(start, "开始上传")
+	prefix := ""
+	if current.ID != "" {
+		prefix = "oss://" + current.bucketName() + "/" + current.rootPrefix()
+	}
+	set(dest, prefix)
+	send(dest, 0xb1, 0, 0)
+	set(phase, "等待选择文件夹")
+	set(detail, "选择源文件夹并新建，或从任务列表继续。")
+	uploadReady, readOnlyBatch = false, false
+	receipt, receiptShown, approvedPlan = nil, false, nil
+	if current.ID != "" {
+		set(phase, "准备上传")
+		set(detail, "核对目标地址后开始。上传期间请保持源文件不变。")
+	}
 	if len(current.Files) > 0 {
-		set(start, "继续并核验")
-		set(phase, "已载入历史任务")
-		if _, err := os.Stat(filepath.Join(base, current.ID, "verified.json")); err == nil {
-			set(start, "只读复核")
-			set(phase, "此前已通过核验")
+		b := Batch{Task: current, Dir: filepath.Join(base, current.ID)}
+		var err error
+		uploadReady, readOnlyBatch, err = b.verificationMode()
+		set(phase, "已载入任务")
+		switch {
+		case err != nil:
+			set(detail, err.Error())
+		case readOnlyBatch:
+			set(detail, fmt.Sprintf("已登记 %d 个文件。先执行只读复核；发现差异后可确认修复。", len(current.Files)))
+		case uploadReady:
+			set(detail, fmt.Sprintf("已登记 %d 个文件。请开始复核。", len(current.Files)))
+		default:
+			set(detail, fmt.Sprintf("已登记 %d 个文件。继续上传时跳过云端已有文件。", len(current.Files)))
 		}
-		set(detail, fmt.Sprintf("已登记 %d 个文件。继续时将先核对源目录和 OSS。", len(current.Files)))
 	}
 	buttons()
 }
+
 func checkedCLI(profileName string, show Status) (CLI, error) {
 	c := CLI{Path: exe, Show: show, LogLevel: "info", Configure: func(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true} }}
 	if _, err := verifiedBinary(exe, cliDigest); err != nil {
@@ -347,50 +407,56 @@ func operationCLI(profileName string, show Status) (CLI, func(), error) {
 	c.Flags = []string{"--language", "en", "--ignore-env-var", "--config-file", path, "--region", a.Region}
 	return c, cleanup, nil
 }
-func worker(ctx context.Context, t Task, mode transferMode) {
+func worker(ctx context.Context, t Task, mode transferMode, plan *repairPlan) {
 	unpin := pinLogs(logPath(base, t.ID), logPath(base, t.ID)+".1", logPath(base, t.ID)+".2", filepath.Join(base, t.ID, "reports"))
 	defer unpin()
 	j, err := openJournal(logPath(base, t.ID))
 	if err != nil {
-		events <- update{phase: "无法写入本机日志", detail: err.Error(), done: true}
+		events <- update{phase: "无法写入本机日志", detail: err.Error(), done: true, mode: mode}
 		return
 	}
 	show := func(s, d string) { j.note(s, d); events <- update{phase: s, detail: d} }
 	b := Batch{Task: t, Dir: filepath.Join(base, t.ID), Show: show, Wait: 10 * time.Second, Log: j}
-	b.Approve = func(ctx context.Context, report Diff) bool {
-		return askTransfer(ctx, b.Task, previewRequest{report: report}).approved
-	}
+	e := update{done: true, mode: mode}
 	show("检查 ossutil", "核对安装包内的 ossutil 2.4.1")
-	c, cleanup, cliErr := operationCLI(t.Profile, show)
+	c, cleanup, err := operationCLI(t.Profile, show)
 	defer cleanup()
 	c.LogDir = ossutilLogDir(base, t.ID)
 	b.CLI = c
-	err = cliErr
 	if err == nil {
 		j.record(entry{Event: "engine_v2"})
 		show("上传引擎", "ossutil 2.4.1 · 传输 CRC64 校验")
-		if b.Engine == "1.7.19" {
-			show("旧版上传任务", "先核对已完成文件。1.7.19 留下的未完成文件会重新传输。")
-		}
-		b.Engine = "2.4.1"
 		switch mode {
-		case transferMissing:
-			err = b.repairMissing(ctx, func(ctx context.Context, report Diff) bool {
-				return askTransfer(ctx, b.Task, previewRequest{report: report, repair: true}).approved
-			})
-		case transferMismatch:
-			err = b.replaceSizeMismatches(ctx, func(ctx context.Context, choices []sizeDifference) []string {
-				return askTransfer(ctx, b.Task, previewRequest{replacements: choices}).files
-			})
-		default:
-			err = b.run(ctx)
+		case transferUpload:
+			err = b.stageUpload(ctx)
+		case transferVerify, transferRepair:
+			e.plan, err = b.stageVerify(ctx, plan)
 		}
 	}
-	e := update{phase: "传输核验通过", detail: fmt.Sprintf("%d 个文件的路径和大小一致。请保留源数据，等待接收方确认。", len(b.Files)), done: true}
-	if ctx.Err() != nil {
-		e = update{phase: "已暂停", detail: "继续时先核对已完成的文件。列举分片失败时，未完成的文件将重新上传。", done: true}
-	} else if err != nil {
-		e = update{phase: "未通过核验", detail: err.Error(), done: true, diff: &b.LastDiff}
+	if state, readOnly, statusErr := b.verificationMode(); statusErr == nil {
+		e.uploadReady, e.readOnly = state, readOnly
+	}
+	switch {
+	case ctx.Err() != nil:
+		e.phase, e.detail = "已暂停", "可以继续当前任务。权限不足时，未完成的文件会从头重传。"
+		e.plan = nil
+	case err != nil:
+		e.phase, e.detail = "未通过核验", err.Error()
+		if mode == transferUpload {
+			e.phase = "上传未完成"
+		}
+		if e.plan != nil && len(b.LastDiff.RemoteOnly) > 0 {
+			e.detail += fmt.Sprintf(" 仅云端存在 %d 个对象，已保留。", len(b.LastDiff.RemoteOnly))
+		}
+	case mode == transferUpload && e.readOnly:
+		e.phase, e.detail = "发现已有云端目录", "请先只读复核，再确认需要补传或替换的文件。"
+	case mode == transferUpload:
+		e.phase, e.detail = "上传阶段完成", "请开始复核，逐项比对云端路径和字节数。"
+	default:
+		summary := b.acceptance()
+		e.receipt = &summary
+		e.phase = "传输核验通过"
+		e.detail = fmt.Sprintf("%d 个文件的相对路径和字节数一致。可以生成验收摘要。", summary.Files)
 	}
 	j.note(e.phase, e.detail)
 	if closeErr := j.file.Close(); j.err != nil || closeErr != nil {
@@ -398,6 +464,7 @@ func worker(ctx context.Context, t Task, mode transferMode) {
 	}
 	events <- e
 }
+
 func uploadLogs(ctx context.Context, t Task) {
 	c, cleanup, err := operationCLI(t.Profile, nil)
 	defer cleanup()
@@ -413,51 +480,32 @@ func uploadLogs(ctx context.Context, t Task) {
 	}
 }
 func refresh() {
-	select {
-	case req := <-previews:
-		if req.ctx.Err() != nil {
-			req.reply <- previewDecision{}
-		} else if req.repair || len(req.replacements) > 0 {
-			showRepairPreview(req)
-		} else {
-			report := req.report
-			text := fmt.Sprintf("发现已有上传数据，将逐文件比对并接管。\n\n本地 %s\n目标 %s\n\n路径及大小一致 %d 个（跳过）\n缺失 %d 个（上传）\n大小不同 %d 个（等待勾选确认）\n仅远端存在 %d 个（保留）\n\n差异已保存至任务目录 diff.json。请先停止旧命令的上传。\n同大小的内容差异无法识别；未完成大文件将重新上传，未导入旧分片断点。\n\n是否继续？", req.source, req.target, report.Matched, len(report.Missing), len(report.SizeMismatch), len(report.RemoteOnly))
-			req.reply <- previewDecision{approved: prompt(text, 0x124) == 6}
-		}
-	default:
-	}
-
 	for {
 		select {
 		case e := <-events:
 			if e.done {
 				cancel()
-				cancel = nil
+				cancel, activeTransfer = nil, transferNone
 				if quit {
 					call("DestroyWindow", win)
 					return
 				}
-				if len(current.Files) == 0 && current.ID != "" {
-					if _, err := os.Stat(filepath.Join(base, current.ID, "task.json")); err == nil {
-						saved := lines
-						showHistory(current.ID)
-						lines = saved
+				if e.mode != transferNone {
+					if len(current.Files) == 0 && current.ID != "" {
+						if _, err := os.Stat(filepath.Join(base, current.ID, "task.json")); err == nil {
+							saved := lines
+							showHistory(current.ID)
+							lines = saved
+						}
 					}
-				}
-				if e.diff != nil {
-					repairable[current.ID] = repairOptions{
-						missing:      len(current.Files) > 0 && len(e.diff.Missing) > 0,
-						sizeMismatch: len(current.Files) > 0 && len(e.diff.SizeMismatch) > 0,
-					}
-				}
-				if e.phase == "传输核验通过" {
-					set(start, "只读复核")
+					uploadReady, readOnlyBatch = e.uploadReady, e.readOnly
+					approvedPlan, receipt, receiptShown = e.plan, e.receipt, false
 				}
 				buttons()
 			}
 			set(phase, e.phase)
 			set(detail, e.detail)
-			if e.phase != "ossutil 正在传输" {
+			if e.phase != "ossutil 正在传输" && !receiptShown {
 				lines = append(lines, time.Now().Format("15:04:05")+"    "+e.phase+"    "+e.detail)
 				if len(lines) > 60 {
 					lines = lines[1:]
@@ -471,6 +519,27 @@ func refresh() {
 		}
 	}
 }
+
+func startTransfer(mode transferMode, plan *repairPlan) {
+	ctx, stop := context.WithCancel(context.Background())
+	cancel, activeTransfer = stop, mode
+	receipt, receiptShown, approvedPlan = nil, false, nil
+	set(logBox, strings.Join(lines, "\r\n"))
+	buttons()
+	go worker(ctx, current, mode, plan)
+}
+
+func ensureAccount() bool {
+	if _, err := os.Stat(accountPath()); os.IsNotExist(err) {
+		home, _ := os.UserHomeDir()
+		if _, err = os.Stat(filepath.Join(home, ".ossutilconfig")); os.IsNotExist(err) {
+			showAccount()
+			return false
+		}
+	}
+	return true
+}
+
 func action(id, notify uintptr) {
 	if cancel != nil && id != 5 && id != 6 && id != 7 {
 		return
@@ -483,7 +552,6 @@ func action(id, notify uintptr) {
 	case 3:
 		if notify == 0x300 && current.ID != "" && len(current.Files) == 0 {
 			current.Folder = get(suffix)
-			showTarget()
 		}
 	case 21:
 		showAccount()
@@ -492,11 +560,7 @@ func action(id, notify uintptr) {
 		if dir == "" {
 			return
 		}
-		profileName := ""
-		if cliProfileAvailable() {
-			profileName = strings.TrimSpace(get(profile))
-		}
-		t, err := newTask(dir, profileName)
+		t, err := newTask(dir, newTaskProfile)
 		if err != nil {
 			prompt(err.Error(), 48)
 			return
@@ -508,49 +572,49 @@ func action(id, notify uintptr) {
 		current = t
 		send(history, 0x14e, ^uintptr(0), 0)
 		display()
-	case 4, 11, 12:
-		mode := transferNormal
-		options := repairable[current.ID]
-		if id == 11 {
-			if !options.missing {
-				return
-			}
-			mode = transferMissing
-		}
-		if id == 12 {
-			if !options.sizeMismatch {
-				return
-			}
-			mode = transferMismatch
-		}
-		if _, err := os.Stat(accountPath()); os.IsNotExist(err) {
-			home, _ := os.UserHomeDir()
-			if _, err = os.Stat(filepath.Join(home, ".ossutilconfig")); os.IsNotExist(err) {
-				showAccount()
-				return
-			}
-		}
-		if current.ID == "" {
+	case 4:
+		if current.ID == "" || uploadReady || !ensureAccount() {
 			return
 		}
 		if len(current.Files) == 0 {
-			if err := checkFolder(current.Folder); err != nil {
+			name := get(suffix)
+			if err := checkFolder(name); err != nil {
 				prompt(err.Error(), 48)
 				call("SetFocus", suffix)
 				return
 			}
-			if cliProfileAvailable() {
-				current.Profile = strings.TrimSpace(get(profile))
-			}
-			if prompt("将上传此文件夹中的全部文件。请确认是已完成采集的目录。\n\n"+current.Source+"\n\n"+current.target()+"\n\n是否开始？", 0x124) != 6 {
-				return
+			current.Folder = name
+			current.Profile = newTaskProfile
+		}
+		startTransfer(transferUpload, nil)
+	case 12:
+		if uploadReady && ensureAccount() {
+			startTransfer(transferVerify, nil)
+		}
+	case 11:
+		if approvedPlan != nil && ensureAccount() {
+			showRepairPreview(current, approvedPlan)
+		}
+	case 13:
+		if receipt != nil && !receiptShown {
+			receiptShown = true
+			set(phase, "验收摘要已生成")
+			set(detail, "复制后通过已有沟通渠道转发给验收人。")
+			set(logBox, receipt.text())
+			send(logBox, 0xb1, 0, 0)
+			buttons()
+			call("SetFocus", copyBtn)
+		}
+	case 14:
+		if receipt != nil && receiptShown {
+			if err := copyText(receipt.text()); err != nil {
+				set(detail, "无法访问剪贴板。可在下方选择摘要并按 Ctrl+C。")
+				call("SetFocus", logBox)
+				send(logBox, 0xb1, 0, ^uintptr(0))
+			} else {
+				set(detail, "已复制 · 待发送")
 			}
 		}
-		ctx, stop := context.WithCancel(context.Background())
-		cancel = stop
-		delete(repairable, current.ID)
-		buttons()
-		go worker(ctx, current, mode)
 	case 5:
 		if cancel != nil {
 			cancel()
@@ -558,8 +622,7 @@ func action(id, notify uintptr) {
 			set(phase, "正在停止 ossutil")
 		}
 	case 9:
-		ok, _, _ := shell.NewProc("ShellExecuteW").Call(win, 0, uintptr(unsafe.Pointer(wide(defaultDownloadPageURL))), 0, 0, 1)
-		if ok <= 32 {
+		if !openShell(defaultDownloadPageURL) {
 			prompt("无法打开浏览器，请访问下载页：\n"+defaultDownloadPageURL, 48)
 			return
 		}
@@ -575,43 +638,64 @@ func action(id, notify uintptr) {
 		}
 		set(phase, "正在打包并上传诊断日志")
 		set(detail, current.ID)
-		t := current
-		if len(t.Files) == 0 && cliProfileAvailable() {
-			t.Profile = strings.TrimSpace(get(profile))
-		}
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
 		buttons()
-		go uploadLogs(ctx, t)
-	case 10:
-		if prompt("下次启动时使用软件包原版？现有任务和断点保留。", 0x124) == 6 {
-			if err := rollback(installDir); err != nil {
-				prompt(err.Error(), 48)
-			} else {
-				set(phase, "已选择原版")
-				set(detail, "请重新打开 OssUploader.exe 或原启动程序")
-				buttons()
-			}
-		}
+		go uploadLogs(ctx, current)
 	case 6, 7:
 		path := filepath.Join(base, current.ID)
 		if id == 7 {
 			path = filepath.Dir(logPath(base, current.ID))
-			if _, err := os.Stat(path); err != nil {
-				prompt("首次开始后会创建日志目录", 64)
-				return
-			}
 		}
 		if _, err := os.Stat(path); err != nil {
-			prompt("任务尚未创建。首次扫描完成后可查看。", 64)
+			prompt("该目录首次运行后创建。", 64)
 			return
 		}
-		ok, _, _ := shell.NewProc("ShellExecuteW").Call(win, 0, uintptr(unsafe.Pointer(wide(path))), 0, 0, 1)
-		if ok <= 32 {
+		if !openShell(path) {
 			prompt("无法打开 "+path, 48)
 		}
 	}
 }
+
+func openShell(target string) bool {
+	path := wide(target)
+	ok, _, _ := shell.NewProc("ShellExecuteW").Call(win, 0, ptr(path), 0, 0, 1)
+	runtime.KeepAlive(path)
+	return ok > 32
+}
+
+func copyText(text string) error {
+	units, err := syscall.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	handle, _, err := kernel.NewProc("GlobalAlloc").Call(2, uintptr(len(units))*2) // GMEM_MOVEABLE
+	if handle == 0 {
+		return err
+	}
+	defer func() {
+		if handle != 0 {
+			kernel.NewProc("GlobalFree").Call(handle)
+		}
+	}()
+	buffer, _, err := kernel.NewProc("GlobalLock").Call(handle)
+	if buffer == 0 {
+		return err
+	}
+	kernel.NewProc("RtlMoveMemory").Call(buffer, ptr(&units[0]), uintptr(len(units))*2)
+	runtime.KeepAlive(units)
+	kernel.NewProc("GlobalUnlock").Call(handle)
+	if call("OpenClipboard", win) == 0 {
+		return fmt.Errorf("无法打开剪贴板")
+	}
+	defer call("CloseClipboard")
+	if call("EmptyClipboard") == 0 || call("SetClipboardData", 13, handle) == 0 { // CF_UNICODETEXT
+		return fmt.Errorf("无法写入剪贴板")
+	}
+	handle = 0 // The clipboard now owns the memory.
+	return nil
+}
+
 func windowProc(h, msg, w, l uintptr) uintptr {
 	switch msg {
 	case 0x111:
@@ -719,7 +803,7 @@ func main() {
 		return
 	}
 	title := wide("Oss Uploader")
-	win = call("CreateWindowExW", 0, ptr(cls.Name), ptr(title), 0xca0000, 0x80000000, 0x80000000, 778, 630, 0, 0, instance, 0)
+	win = call("CreateWindowExW", 0, ptr(cls.Name), ptr(title), 0xca0000, 0x80000000, 0x80000000, 778, 748, 0, 0, instance, 0)
 	runtime.KeepAlive(cls)
 	runtime.KeepAlive(title)
 	if win == 0 {
@@ -734,6 +818,9 @@ func main() {
 		v := call("GetMessageW", uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0)
 		if int32(v) <= 0 {
 			break
+		}
+		if repairWindow != 0 && call("IsDialogMessageW", repairWindow, uintptr(unsafe.Pointer(&msg[0]))) != 0 {
+			continue
 		}
 		if accountWindow != 0 && call("IsDialogMessageW", accountWindow, uintptr(unsafe.Pointer(&msg[0]))) != 0 {
 			continue

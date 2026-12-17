@@ -6,199 +6,78 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
-// Repair only the named files the user confirmed. Inspect the destination
-// again after the confirmation because other operators can write to it.
-func (b *Batch) repairMissing(ctx context.Context, approve func(context.Context, Diff) bool) error {
-	if len(b.Files) == 0 {
-		return errors.New("请先核验任务")
-	}
-	want, err := b.prepareUpload(ctx)
-	if err != nil {
-		return err
-	}
-	_, pending, err := b.verifyRemote(ctx, want)
-	if err != nil {
-		return err
-	}
-	if len(pending) == 0 {
-		return b.markVerified()
-	}
-	preview := b.LastDiff
-	if len(preview.Missing) == 0 {
-		return b.repairDifferences()
-	}
-	if !approve(ctx, preview) {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("已取消补传")
-	}
-
-	got, _, err := b.verifyRemote(ctx, want)
-	if err != nil {
-		return err
-	}
-	missing := make(map[string]bool, len(b.LastDiff.Missing))
-	for _, file := range b.LastDiff.Missing {
-		missing[file] = true
-	}
-	var approved []string
-	for _, file := range preview.Missing {
-		if missing[file] {
-			approved = append(approved, file)
-		}
-	}
-	if len(approved) == 0 {
-		return b.repairDifferences()
-	}
-	// Restore the task's control object if the entire original prefix is gone.
-	// This uses the original manifest, including for tasks from old versions.
-	if len(got) == 0 && !b.Adopt {
-		_, err = b.CLI.Run(ctx, "api", "put-object", "--bucket", b.bucketName(),
-			"--key", b.prefix()+b.manifestKey(), "--metadata", "huabio-task="+b.ID,
-			"--body", "file://"+b.path("manifest.csv"), "--forbid-overwrite", "--retry-times", "3")
-		if err != nil {
-			return fmt.Errorf("无法恢复批次清单 %w", err)
-		}
-		if err = save(b.path("manifest.accepted"), []byte(b.ID)); err != nil {
-			return err
-		}
-	}
-	b.Show("补传缺失文件", fmt.Sprintf("准备上传 %d 个已确认且仍缺失的文件", len(approved)))
-	b.Log.record(entry{Event: "transfer", Total: len(approved)})
-	return b.verifyAfterRepair(ctx, want, b.uploadSelectedFiles(ctx, approved, nil))
+type repairPlan struct {
+	Diff
+	// A nil value records an absent object. A replacement must still match
+	// the exact object identity seen in the verification shown to the user.
+	Files map[string]*Object
 }
 
-func (b *Batch) verifyAfterRepair(ctx context.Context, want Inventory, uploadErr error) error {
-	if errors.Is(uploadErr, errTransferCRC) {
-		return uploadErr
+func (b *Batch) planRepair(got Inventory) repairPlan {
+	plan := repairPlan{Diff: b.LastDiff, Files: make(map[string]*Object)}
+	for _, path := range plan.Missing {
+		plan.Files[path] = nil
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	for _, path := range plan.SizeMismatch {
+		obj := got[b.dataPrefix()+path]
+		plan.Files[path] = &obj
 	}
-	if uploadErr != nil {
-		b.Log.note("传输进程异常", uploadErr.Error())
-	}
-	if _, _, err := b.verifyRemote(ctx, want); err != nil {
-		return err
-	}
-	err := b.repairDifferences()
-	if err != nil && uploadErr != nil {
-		return fmt.Errorf("%v。%w", err, uploadErr)
-	}
-	return err
+	return plan
 }
 
-func (b *Batch) repairDifferences() error {
-	if len(b.LastDiff.Missing) == 0 && len(b.LastDiff.SizeMismatch) == 0 {
-		return b.markVerified()
-	}
-	return fmt.Errorf("仍缺失 %d 个、大小不同 %d 个。详情见 diff.json", len(b.LastDiff.Missing), len(b.LastDiff.SizeMismatch))
-}
-
-// Present the current byte counts and replace only selected objects that still
-// have the size originally shown. A later change requires another selection.
-func (b *Batch) replaceSizeMismatches(ctx context.Context, selectFiles func(context.Context, []sizeDifference) []string) error {
-	if len(b.Files) == 0 {
-		return errors.New("请先核验任务")
-	}
-	want, err := b.prepareUpload(ctx)
-	if err != nil {
-		return err
-	}
-	if _, _, err := b.verifyRemote(ctx, want); err != nil {
-		return err
-	}
-	if len(b.LastDiff.SizeDetails) == 0 {
-		return b.repairDifferences()
-	}
-	shown := make(map[string]int64, len(b.LastDiff.SizeDetails))
-	for _, diff := range b.LastDiff.SizeDetails {
-		shown[diff.Path] = diff.RemoteBytes
-	}
-	selection := selectFiles(ctx, b.LastDiff.SizeDetails)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	expected := make(map[string]int64, len(selection))
-	for _, file := range selection {
-		if size, ok := shown[file]; ok {
-			expected[file] = size
+func unchangedRepair(current, approved map[string]*Object) map[string]*Object {
+	selected := make(map[string]*Object)
+	for name, before := range approved {
+		now, exists := current[name]
+		if exists && (before == nil && now == nil ||
+			before != nil && now != nil && before.identified() && *before == *now) {
+			selected[name] = now
 		}
 	}
-	if len(expected) == 0 {
-		return errors.New("已取消重传")
-	}
-	got, _, err := b.verifyRemote(ctx, want)
-	if err != nil {
-		return err
-	}
-	var approved []string
-	for _, file := range b.LastDiff.SizeMismatch {
-		size, selected := expected[file]
-		if selected && got[b.dataPrefix()+file].Size == size {
-			approved = append(approved, file)
-		}
-	}
-	if len(approved) == 0 {
-		return b.repairDifferences()
-	}
-	b.Show("重传选中文件", fmt.Sprintf("准备替换 %d 个已确认的大小异常文件", len(approved)))
-	b.Log.record(entry{Event: "transfer", Total: len(approved)})
-	return b.verifyAfterRepair(ctx, want, b.uploadSelectedFiles(ctx, approved, expected))
+	return selected
 }
 
-// Query each exact key with ListObjectsV2 to avoid requiring GetObject.
-func (b *Batch) uploadSelectedFiles(ctx context.Context, approved []string, replace map[string]int64) error {
-	if err := save(b.path("pending.txt"), []byte(strings.Join(approved, "\n")+"\n")); err != nil {
-		return err
-	}
-	selected := make(map[string]bool, len(approved))
-	for _, file := range approved {
-		selected[file] = true
-	}
-	var failed error
-	for _, entry := range b.Files {
-		file := entry.Path
-		if !selected[file] {
+func (b *Batch) repairFiles(ctx context.Context, selected map[string]*Object) ([]string, error) {
+	var written []string
+	var failure error
+	for _, file := range b.Files {
+		before, approved := selected[file.Path]
+		if !approved {
 			continue
 		}
-		local := filepath.Join(b.Source, filepath.FromSlash(file))
+		local := filepath.Join(b.Source, filepath.FromSlash(file.Path))
 		info, err := os.Lstat(local)
 		if err != nil {
-			return err
+			return written, err
 		}
-		if !info.Mode().IsRegular() || info.Size() != entry.Size || info.ModTime().UnixNano() != entry.Mtime {
-			return fmt.Errorf("源文件已变化，请新建批次 %s", file)
+		if !info.Mode().IsRegular() || info.Size() != file.Size || info.ModTime().UnixNano() != file.Mtime {
+			return written, fmt.Errorf("源文件已变化，请新建批次 %s", file.Path)
 		}
-		key := b.prefix() + b.dataPrefix() + file
+		key := b.prefix() + b.dataPrefix() + file.Path
 		objects, err := b.listObjects(ctx, key)
 		if err != nil {
-			return err
+			return written, err
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if err = ctx.Err(); err != nil {
+			return written, err
 		}
-		obj, exists := objects[""]
-		createOnly := replace == nil
-		if createOnly && exists {
-			continue
-		}
-		if !createOnly && (!exists || obj.Size != replace[file]) {
-			b.Show("跳过已变化的对象", file)
+		now, exists := objects[""]
+		if (before == nil && exists) || (before != nil && (!exists || *before != now)) {
+			b.Show("跳过已变化的对象", file.Path)
 			continue
 		}
 		dest := "oss://" + b.bucketName() + "/" + key
 		err = b.copyData(ctx, local, dest, "--force", "--parallel=8", "--retry-times", "3")
 		if errors.Is(err, errTransferCRC) {
-			return fmt.Errorf("%s · %w", file, err)
+			return written, fmt.Errorf("%s · %w", file.Path, err)
 		}
 		if err != nil {
-			failed = fmt.Errorf("%s · %w", file, err)
+			failure = fmt.Errorf("%s · %w", file.Path, err)
+		} else {
+			written = append(written, file.Path)
 		}
 	}
-	return failed
+	return written, failure
 }

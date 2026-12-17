@@ -216,16 +216,27 @@ func setup(t *testing.T, files map[string][]byte) (*Batch, *fixture) {
 	c := CLI{Path: exe, Show: show, Flags: []string{"--mode", "Anonymous", "--ignore-env-var", "--region", "cn-hangzhou", "--addressing-style", "path", "--endpoint", srv.URL, "--config-file", os.DevNull, "--language", "en"}}
 	return &Batch{Task: task, Dir: filepath.Join(dir, task.ID), CLI: c, Show: show}, f
 }
+
+// Exercise the same two operations exposed by the Windows window.
+func (b *Batch) run(ctx context.Context) error {
+	ready, _, err := b.verificationMode()
+	if err != nil {
+		return err
+	}
+	if !ready {
+		if err := b.stageUpload(ctx); err != nil {
+			return err
+		}
+	}
+	_, err = b.stageVerify(ctx, nil)
+	return err
+}
+
 func TestRepair(t *testing.T) {
 	files := map[string][]byte{"已完成 + &.vsi": []byte("correct"), "_已完成 + &_/same.ets": []byte("bad"), "lost.vsi": []byte("lost"), "#标记/short.bin": []byte("size"), ";中文.txt": []byte("123456789")}
 	b, f := setup(t, files)
-	if err := b.run(context.Background()); err == nil || len(b.LastDiff.SizeMismatch) != 1 || b.LastDiff.SizeMismatch[0] != "#标记/short.bin" {
-		t.Fatalf("expected a size mismatch after automatic upload: %v, %+v", err, b.LastDiff)
-	}
-	if err := b.replaceSizeMismatches(context.Background(), func(context.Context, []sizeDifference) []string {
-		return []string{"#标记/short.bin"}
-	}); err != nil {
-		t.Fatal(err)
+	if err := b.run(context.Background()); err != nil {
+		t.Fatalf("automatic upload and repair did not pass: %v, %+v", err, b.LastDiff)
 	}
 	f.Lock()
 	for k, v := range files {
